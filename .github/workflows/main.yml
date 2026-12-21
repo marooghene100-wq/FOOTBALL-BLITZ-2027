@@ -1,0 +1,199 @@
+name: Build Signed Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'App version name (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+        type: string
+      version_code:
+        description: 'Android versionCode (must be >= 26)'
+        required: true
+        default: '26'
+        type: string
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve and validate version
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION_NAME}" ]; then
+            VERSION_NAME="${INPUT_VERSION_NAME}"
+          elif [ "${REF_TYPE}" = "tag" ]; then
+            VERSION_NAME="${REF_NAME#v}"
+          else
+            VERSION_NAME="1.0.0"
+          fi
+
+          VERSION_CODE="${INPUT_VERSION_CODE:-26}"
+          if ! [[ "${VERSION_CODE}" =~ ^[0-9]+$ ]] || [ "${VERSION_CODE}" -le 25 ]; then
+            echo "::error::version_code must be an integer >= 26 (got '${VERSION_CODE}')."
+            exit 1
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Building FlipShift v${VERSION_NAME} (build ${VERSION_CODE})"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Android SDK components
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "::error::sdkmanager not found under ${SDK_ROOT}/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: ${SDKMANAGER}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "${SDKMANAGER}" --licenses >/dev/null
+          set -o pipefail
+          "${SDKMANAGER}" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install npm dependencies and prepare Android project
+        run: |
+          set -euo pipefail
+          npm ci || npm install
+          npm run android:prepare
+
+      - name: Decode and validate release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub Secret: ${var}"
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="${GITHUB_WORKSPACE}/android/app/release-keystore.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${KEYSTORE_PATH}"
+
+          if [ ! -s "${KEYSTORE_PATH}" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          keytool -list \
+            -keystore "${KEYSTORE_PATH}" \
+            -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
+            -alias "${ANDROID_KEY_ALIAS}" >/dev/null
+
+          echo "Verified keystore alias: ${ANDROID_KEY_ALIAS}"
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/release-keystore.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="${ANDROID_KEYSTORE_PATH}" \
+            -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
+            -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
+            -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}" \
+            -PversionName="${VERSION_NAME}" \
+            -PversionCode="${VERSION_CODE}"
+
+      - name: Verify APK, versionCode, manifest, and signature
+        run: |
+          set -euo pipefail
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${APK_PATH}" ]; then
+            echo "::error::Expected APK not found at ${APK_PATH}."
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          if [ -f "android/app/build.gradle.kts" ]; then
+            GRADLE_FILE="android/app/build.gradle.kts"
+          else
+            GRADLE_FILE="android/app/build.gradle"
+          fi
+          GRADLE_VC="$(grep -Eo 'versionCode[[:space:]]*=?[[:space:]]*[0-9]+' "${GRADLE_FILE}" | head -n1 | grep -Eo '[0-9]+' || true)"
+          if [ -z "${GRADLE_VC}" ] || [ "${GRADLE_VC}" -lt 26 ]; then
+            echo "::error::versionCode in ${GRADLE_FILE} must be >= 26 (found '${GRADLE_VC}')."
+            exit 1
+          fi
+          echo "Verified ${GRADLE_FILE} versionCode=${GRADLE_VC}"
+
+          MANIFEST_PATH="$(find android/app/build/intermediates -name 'AndroidManifest.xml' -path '*merged_manifest*release*' | head -n1 || true)"
+          if [ -z "${MANIFEST_PATH}" ] || [ ! -f "${MANIFEST_PATH}" ]; then
+            echo "::error::Merged release AndroidManifest.xml not found."
+            exit 1
+          fi
+          grep -q 'com.android.vending.BILLING' "${MANIFEST_PATH}" || {
+            echo "::error::Missing com.android.vending.BILLING in ${MANIFEST_PATH}"
+            exit 1
+          }
+          grep -q 'com.google.android.play.billingclient.version' "${MANIFEST_PATH}" || {
+            echo "::error::Missing com.google.android.play.billingclient.version in ${MANIFEST_PATH}"
+            exit 1
+          }
+          echo "Verified Play Billing entries in ${MANIFEST_PATH}"
+
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/36.0.0/apksigner"
+          if [ ! -x "${APKSIGNER}" ]; then
+            echo "::error::apksigner not found at ${APKSIGNER}"
+            exit 1
+          fi
+          "${APKSIGNER}" verify --verbose --print-certs "${APK_PATH}"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: FlipShift-signed-release-apk-v${{ steps.meta.outputs.version_name }}-build-${{ steps.meta.outputs.version_code }}
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/android/app/release-keystore.jks"
