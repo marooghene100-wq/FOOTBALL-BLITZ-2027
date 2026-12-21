@@ -1,0 +1,1183 @@
+Implement this player-model upgrade in my existing Football Blitz 2027 project. The exact implementation follows as one unified diff, tested against football-blitz-1 (1).zip. Edit the project now. Preserve any newer code, my database, career saves, age rules, retirement work, simulation, controls, pitch, camera, and UI outside the character presentation. Keep this a local Canvas 2D update. No downloads at runtime, additional dependencies, remote fonts, 3D engine, image assets, or schema changes are needed.
+
+How the project connects
+The game uses React and TypeScript. src/game/renderer.ts calls drawIllustratedPlayer in playerRenderer.ts. playerAppearance.ts selects seeded traits and kit colours. The current head assumes a front view even during upfield motion. The city and interiors use a different drawCharacterSprite in openWorld/isometricRenderer.ts with a hardcoded short haircut. That code uses the sign of world X for facing although the isometric projection uses X minus Y. The mini-games reuse a scratch player via blitzVisualBridge.ts. Fix these issues at the existing render points.
+
+How to apply the code
+1. Inspect the files named by the diff and their existing types in src/game/types.ts and src/data/football/types.ts. If Git is available, extract ONLY the text after BEGIN PATCH through the last diff line before END PATCH, preserving indentation and a final newline, into a temporary file outside src. Run git apply --check with that file, then git apply. If Git is unavailable, apply each @@ hunk directly to the indicated file. Keep space-prefixed context once, remove minus-prefixed lines and insert plus-prefixed lines. Strip exactly the first diff marker. Never paste diff headers into TypeScript. A /dev/null source means create the file from all added lines. Each change is supplied in full.
+2. If local edits have shifted lines, match the original functions rather than offsets. Merge only the corresponding statements. Skip already applied changes. Never replace the whole of an existing renderer with a partial hunk. Preserve existing pose, ball, goalkeeper, collision, depth, weather, NPC dialogue and fan badge logic. Do not edit any career lifecycle code.
+3. In src/game/playerRenderer.ts keep drawHeadAndFace exported with optional depth so existing referee calls remain valid. Keep rear views, trim, name printing, new hair paths, torso scale, drive, arm flex and depth-aware leg motion inside their appropriate functions. Behind-player names only appear at high detail. Use the existing kit and appearance caches. Include the revised identity key in src/game/playerAppearance.ts.
+4. Create src/game/openWorld/streetAthlete.ts and connect both city and indoor paths in isometricRenderer.ts. Retain the regular seated and NPC paths. Share the original ground point, selection ring, label and shadow, and restore transforms after drawing. The world-to-screen direction rotation is for rendering only. The original velocity and hitboxes must stay unchanged.
+5. Pass the actual PlayerRecord from OpenWorldView through ActivityHostModal into StreetFootballGame and FootballSkillMiniGames. Clear optional fields each time the scratch player is reused in blitzVisualBridge.ts, including on opponents. Apply the tests to src/game/graphicsOverhaul.test.ts.
+6. Check optional record fields and named imports if TypeScript reports an integration conflict. If a different local version uses another prop name, map it to the same career PlayerRecord at the parent. Do not invent IDs or duplicate the save. If a sprite is misaligned, check the local transform and foot anchor before touching projection code. Never disable a test to pass the build.
+
+Verification
+Use installed dependencies or install from the existing manifest. Run from the root with Node 24 or compatible.
+npm run lint
+npm run build
+node --import tsx --test src/game/graphicsOverhaul.test.ts src/game/celebrations.test.ts src/game/openWorld/*.test.ts
+
+Check the fixture with eight directions and multiple zoom levels. In the running game inspect walking, sprinting, turning, stationary breathing, kicks, tackles, keeper dives, goal celebrations, and both light and dark kits. Check indoor and outdoor identity, the name tag at low zoom, a pedestrian with a bag, a seated NPC, a fan request, 3v3 and 5v5, penalties and target practice. Confirm teammates do not inherit the career character's face. Verify low and ultra quality and a cold offline launch after caching. Check Android performance on real hardware when available. Report actual checks, errors and untested cases. Fix any new integration errors and rerun the checks.
+
+Baseline warning for this upload only. src/game/aiLifecycle.test.ts reproduced two unrelated failures before these edits. The original playerCareer.ts still permits creation up to age 30 and does not invoke advanceLifecycle. Do not silently revert or replace any newer working lifecycle code in my live project.
+
+BEGIN PATCH
+diff --git a/src/components/openWorld/OpenWorldView.tsx b/src/components/openWorld/OpenWorldView.tsx
+index 833c63f..4967124 100644
+--- a/src/components/openWorld/OpenWorldView.tsx
++++ b/src/components/openWorld/OpenWorldView.tsx
+@@ -839,6 +839,7 @@ export const OpenWorldView: React.FC<OpenWorldViewProps> = ({
+         curSave.openWorld?.activityProgress?.equippedCosmeticId
+       );
+       const playerSpriteInfo = {
++        record: curSave.player,
+         x: p.x,
+         y: p.y,
+         walkPhase: p.walkPhase,
+@@ -1579,6 +1580,7 @@ export const OpenWorldView: React.FC<OpenWorldViewProps> = ({
+           hostNpcName={activeActivity.hostNpcName}
+           playerName={save.player.fullName}
+           playerOverall={save.player.overall}
++          playerRecord={save.player}
+           playerSkinTone={save.player.skinTone}
+           playerHairColor={save.player.hairColor}
+           kitPrimary={activeKitPrimary}
+diff --git a/src/components/openWorld/minigames/ActivityHostModal.tsx b/src/components/openWorld/minigames/ActivityHostModal.tsx
+index 1c58356..e799ca9 100644
+--- a/src/components/openWorld/minigames/ActivityHostModal.tsx
++++ b/src/components/openWorld/minigames/ActivityHostModal.tsx
+@@ -40,6 +40,7 @@ interface ActivityHostModalProps {
+   hostNpcName?: string;
+   playerName: string;
+   playerOverall: number;
++  playerRecord?: import('../../../data/football/types').PlayerRecord;
+   playerSkinTone?: string;
+   playerHairColor?: string;
+   kitPrimary?: string;
+@@ -54,6 +55,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+   hostNpcName,
+   playerName,
+   playerOverall,
++  playerRecord,
+   playerSkinTone,
+   playerHairColor,
+   kitPrimary,
+@@ -109,6 +111,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+             defaultArenaId="neighbourhood_court"
+             playerName={playerName}
+             playerOverall={playerOverall}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             onFinish={handleFinish}
+@@ -123,6 +126,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+             defaultArenaId="urban_cage"
+             playerName={playerName}
+             playerOverall={playerOverall}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             onFinish={handleFinish}
+@@ -158,6 +162,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+           <PenaltyShootoutGame
+             key={runKey}
+             playerName={playerName}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             kitPrimary={kitPrimary}
+@@ -171,6 +176,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+           <TargetPracticeGame
+             key={runKey}
+             playerName={playerName}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             kitPrimary={kitPrimary}
+@@ -184,6 +190,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+           <CrossbarChallengeGame
+             key={runKey}
+             playerName={playerName}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             kitPrimary={kitPrimary}
+@@ -197,6 +204,7 @@ export const ActivityHostModal: React.FC<ActivityHostModalProps> = ({
+           <KeepyUppiesGame
+             key={runKey}
+             playerName={playerName}
++            playerRecord={playerRecord}
+             playerSkinTone={playerSkinTone}
+             playerHairColor={playerHairColor}
+             kitPrimary={kitPrimary}
+diff --git a/src/components/openWorld/minigames/FootballSkillMiniGames.tsx b/src/components/openWorld/minigames/FootballSkillMiniGames.tsx
+index 0110b97..b05e0ea 100644
+--- a/src/components/openWorld/minigames/FootballSkillMiniGames.tsx
++++ b/src/components/openWorld/minigames/FootballSkillMiniGames.tsx
+@@ -7,6 +7,7 @@ import type { GoalCelebrationId } from '../../../game/celebrations';
+ 
+ export interface SkillGameProps {
+   playerName?: string;
++  playerRecord?: import('../../../data/football/types').PlayerRecord;
+   playerSkinTone?: string;
+   playerHairColor?: string;
+   kitPrimary?: string;
+@@ -32,6 +33,7 @@ const PENALTY_ZONES: Array<{ id: PenaltyZone; label: string; x: number; y: numbe
+ 
+ export const PenaltyShootoutGame: React.FC<SkillGameProps> = ({
+   playerName = 'You',
++  playerRecord,
+   playerSkinTone = '#e0ac84',
+   playerHairColor = '#1e1b18',
+   kitPrimary = '#0284c7',
+@@ -350,6 +352,7 @@ export const PenaltyShootoutGame: React.FC<SkillGameProps> = ({
+             scale: 1.55,
+             facing: Math.PI * 0.5,
+             isGk: true,
++            record: gkIsUser ? playerRecord : undefined,
+             skinTone: gkIsUser ? playerSkinTone : '#d89b72',
+             hairColor: gkIsUser ? playerHairColor : '#27272a',
+             kitPrimary: gkIsUser ? '#0ea5e9' : '#eab308',
+@@ -420,6 +423,7 @@ export const PenaltyShootoutGame: React.FC<SkillGameProps> = ({
+             facing: -Math.PI * 0.42,
+             runCycle: sc.takerRunCycle,
+             animSpeed: sc.phase === 'runup' ? 0.85 : 0,
++            record: takerIsUser ? playerRecord : undefined,
+             skinTone: takerIsUser ? playerSkinTone : '#8d5524',
+             hairColor: takerIsUser ? playerHairColor : '#111827',
+             kitPrimary: takerIsUser ? kitPrimary : '#dc2626',
+@@ -443,7 +447,7 @@ export const PenaltyShootoutGame: React.FC<SkillGameProps> = ({
+     };
+     raf = window.requestAnimationFrame(render);
+     return () => window.cancelAnimationFrame(raf);
+-  }, [gfx, playerName, playerSkinTone, playerHairColor, kitPrimary, kitAccent]);
++  }, [gfx, playerName, playerRecord, playerSkinTone, playerHairColor, kitPrimary, kitAccent]);
+ 
+   const checkMatchDecided = (
+     pScore: number,
+@@ -768,6 +772,7 @@ export const PenaltyShootoutGame: React.FC<SkillGameProps> = ({
+ // ============================================================================
+ export const TargetPracticeGame: React.FC<SkillGameProps> = ({
+   playerName = 'You',
++  playerRecord,
+   playerSkinTone = '#e0ac84',
+   playerHairColor = '#1e1b18',
+   kitPrimary = '#0284c7',
+@@ -951,6 +956,7 @@ export const TargetPracticeGame: React.FC<SkillGameProps> = ({
+             y: 348,
+             scale: 1.72,
+             facing: -Math.PI * 0.4,
++            record: playerRecord,
+             skinTone: playerSkinTone,
+             hairColor: playerHairColor,
+             kitPrimary,
+@@ -978,7 +984,7 @@ export const TargetPracticeGame: React.FC<SkillGameProps> = ({
+     };
+     raf = window.requestAnimationFrame(loop);
+     return () => window.cancelAnimationFrame(raf);
+-  }, [gfx, playerName, playerSkinTone, playerHairColor, kitPrimary, kitAccent, onFinish]);
++  }, [gfx, playerName, playerRecord, playerSkinTone, playerHairColor, kitPrimary, kitAccent, onFinish]);
+ 
+   const handleCanvasClick = (e: React.PointerEvent<HTMLCanvasElement>) => {
+     const st = stateRef.current;
+@@ -1066,6 +1072,7 @@ export const TargetPracticeGame: React.FC<SkillGameProps> = ({
+ // ============================================================================
+ export const CrossbarChallengeGame: React.FC<SkillGameProps> = ({
+   playerName = 'You',
++  playerRecord,
+   playerSkinTone = '#e0ac84',
+   playerHairColor = '#1e1b18',
+   kitPrimary = '#0284c7',
+@@ -1199,6 +1206,7 @@ export const CrossbarChallengeGame: React.FC<SkillGameProps> = ({
+             y: 274,
+             scale: 1.52,
+             facing: 0,
++            record: playerRecord,
+             skinTone: playerSkinTone,
+             hairColor: playerHairColor,
+             kitPrimary,
+@@ -1230,7 +1238,7 @@ export const CrossbarChallengeGame: React.FC<SkillGameProps> = ({
+     };
+     raf = window.requestAnimationFrame(render);
+     return () => window.cancelAnimationFrame(raf);
+-  }, [gfx, distanceM, playerName, playerSkinTone, playerHairColor, kitPrimary, kitAccent]);
++  }, [gfx, distanceM, playerName, playerRecord, playerSkinTone, playerHairColor, kitPrimary, kitAccent]);
+ 
+   const handleAction = () => {
+     if (phase === 'flight' || finishedRef.current) return;
+@@ -1394,6 +1402,7 @@ export const CrossbarChallengeGame: React.FC<SkillGameProps> = ({
+ // ============================================================================
+ export const KeepyUppiesGame: React.FC<SkillGameProps> = ({
+   playerName = 'You',
++  playerRecord,
+   playerSkinTone = '#e0ac84',
+   playerHairColor = '#1e1b18',
+   kitPrimary = '#0284c7',
+@@ -1590,6 +1599,7 @@ export const KeepyUppiesGame: React.FC<SkillGameProps> = ({
+             facing: s.playerFacing,
+             runCycle: s.playerRunCycle,
+             animSpeed: s.playerSpeed,
++            record: playerRecord,
+             skinTone: playerSkinTone,
+             hairColor: playerHairColor,
+             kitPrimary,
+@@ -1638,7 +1648,7 @@ export const KeepyUppiesGame: React.FC<SkillGameProps> = ({
+     };
+     raf = window.requestAnimationFrame(loop);
+     return () => window.cancelAnimationFrame(raf);
+-  }, [gfx, playerName, playerSkinTone, playerHairColor, kitPrimary, kitAccent, onFinish]);
++  }, [gfx, playerName, playerRecord, playerSkinTone, playerHairColor, kitPrimary, kitAccent, onFinish]);
+ 
+   const kickAt = (cx: number, cy: number) => {
+     const s = simRef.current;
+diff --git a/src/components/openWorld/minigames/StreetFootballGame.tsx b/src/components/openWorld/minigames/StreetFootballGame.tsx
+index cc26319..af59e76 100644
+--- a/src/components/openWorld/minigames/StreetFootballGame.tsx
++++ b/src/components/openWorld/minigames/StreetFootballGame.tsx
+@@ -28,6 +28,7 @@ interface StreetFootballGameProps {
+   defaultArenaId?: StreetArenaId;
+   playerName: string;
+   playerOverall: number;
++  playerRecord?: import('../../../data/football/types').PlayerRecord;
+   playerSkinTone?: string;
+   playerHairColor?: string;
+   onFinish: (payload: ActivityCompletionPayload) => void;
+@@ -683,6 +684,7 @@ export const StreetFootballGame: React.FC<StreetFootballGameProps> = ({
+   defaultArenaId,
+   playerName,
+   playerOverall,
++  playerRecord,
+   playerSkinTone,
+   playerHairColor,
+   onFinish,
+@@ -845,6 +847,7 @@ export const StreetFootballGame: React.FC<StreetFootballGameProps> = ({
+             }
+ 
+             drawBlitzPlayerAtScreen(ctx, {
++              record: p.isUserStar ? playerRecord : undefined,
+               id: p.id,
+               name: p.name,
+               number: p.shirtNumber,
+@@ -1062,7 +1065,7 @@ export const StreetFootballGame: React.FC<StreetFootballGameProps> = ({
+ 
+     rafId = window.requestAnimationFrame(tick);
+     return () => window.cancelAnimationFrame(rafId);
+-  }, [stage, mode, onFinish]);
++  }, [stage, mode, onFinish, playerRecord]);
+ 
+   // Pre-match Arena + Squad Setup Screen
+   if (stage === 'team_select') {
+diff --git a/src/game/blitzVisualBridge.ts b/src/game/blitzVisualBridge.ts
+index e52c9a6..9b7c0bc 100644
+--- a/src/game/blitzVisualBridge.ts
++++ b/src/game/blitzVisualBridge.ts
+@@ -17,6 +17,7 @@ import type { ResolvedLightingMode, StadiumVisualProfile } from './stadiumThemes
+ import type { KickAnimStyle, MatchState, Player, PlayerRole, TeamVisualMeta } from './types';
+ 
+ export interface BlitzPlayerDrawParams {
++  record?: import('../data/football/types').PlayerRecord;
+   id: string;
+   name: string;
+   number: number;
+@@ -300,6 +301,12 @@ export function drawBlitzPlayerAtScreen(
+   params: BlitzPlayerDrawParams
+ ): void {
+   const p = reusablePlayer as unknown as Record<string, unknown>;
++  // This scratch object is shared. Clear all identity fields on the next NPC.
++  p.playerRecordId = params.record?.id;
++  p.fullName = params.record?.fullName;
++  p.age = params.record?.age;
++  p.heightCm = params.record?.heightCm;
++  p.attributes = params.record?.attributes;
+   p.id = params.id;
+   p.name = params.name;
+   p.number = params.number;
+diff --git a/src/game/graphicsOverhaul.test.ts b/src/game/graphicsOverhaul.test.ts
+index a34cf40..571763b 100644
+--- a/src/game/graphicsOverhaul.test.ts
++++ b/src/game/graphicsOverhaul.test.ts
+@@ -289,3 +289,62 @@ test('renderMatchFrame executes cleanly with zero NaN across all presets, lighti
+ 
+   disposeRendererCaches();
+ });
++
++import { drawCharacterSprite } from './openWorld/isometricRenderer';
++import { streetAngle, streetProfile } from './openWorld/streetAthlete';
++import { drawBlitzPlayerAtScreen } from './blitzVisualBridge';
++import { buildCreatedPlayerRecord, createDefaultCareerDraft } from './playerCareer';
++
++test('World projection and career identity agree with match appearance', () => {
++  assert.ok(Math.cos(streetAngle(Math.PI / 2)) < 0);
++  assert.ok(Math.sin(streetAngle(-Math.PI * .75)) < -.99);
++  const record = buildCreatedPlayerRecord({
++    ...createDefaultCareerDraft(), firstName: 'Maro', lastName: 'Vale', primaryPosition: 'ST',
++  });
++  const city = streetProfile({record, skinTone:record.skinTone, hairColor:record.hairColor,
++    shirtColor:'#3057ca',trouserColor:'#122136',walkPhase:0});
++  const match = getPlayerAppearanceProfile({...record, playerRecordId:record.id, id:'blue-9',
++    role:'ST', name:record.shortName, team:'blue', number:record.shirtNumber});
++  assert.deepEqual(city, match);
++});
++
++test('Street sprites, bystanders and football actors draw finite poses in eight directions', () => {
++  const mock = createMockCanvasContext();
++  let stack=0;
++  mock.ctx.save=()=>{stack++};
++  mock.ctx.restore=()=>{assert.ok(stack>0);stack--};
++  const common={x:0,y:0,skinTone:'#965534',hairColor:'#251c17',walkPhase:1.2,
++    shirtColor:'#123c84',trouserColor:'#0e1633'};
++  for(const zoom of [.55,1,2.2]) for(let i=0;i<8;i++){
++    const angle=i*Math.PI/4;
++    for(const speed of [0,.55,1.3]){
++      for(const isPlayer of [true,false]){
++        drawCharacterSprite(mock.ctx,{...common,isPlayer,label:'Maro',viewAngle:angle,
++          isMoving:speed>0,speedRatio:speed,isSeated:!isPlayer&&speed===0,
++          accessory:'backpack',hasFanBadge:!isPlayer,timeOfDay:'night'},
++          {x:0,y:0,zoom,viewportW:500,viewportH:300});
++        assert.equal(stack,0);
++      }
++      drawBlitzPlayerAtScreen(mock.ctx,{...common,id:'runner',number:9,name:'Vale',
++        scale:zoom,facing:angle,animSpeed:speed,vx:120*speed,runCycle:angle,
++        kitPrimary:'#124afe',kitSecondary:'#ffffff',isGk:i===2});
++      assert.equal(stack,0);
++    }
++  }
++  assert.deepEqual(mock.nanDetected,[]);
++});
++
++test('Back lettering rotates out of sight on a front-facing player',()=>{
++  const mock=createMockCanvasContext();
++  const labels:string[]=[];
++  mock.ctx.fillText=(txt)=>{labels.push(txt)};
++  const draw=(facing:number)=>drawBlitzPlayerAtScreen(mock.ctx,{
++    id:'nine',name:'Maro Vale',number:9,x:100,y:150,scale:1.4,facing,
++    graphics:buildSettingsFromPreset('ultra','day'),kitPrimary:'#9c1528',kitSecondary:'#ffffff'
++  });
++  draw(-Math.PI/2);
++  assert.ok(labels.includes('VALE') && labels.includes('9'));
++  labels.length=0;
++  draw(Math.PI/2);
++  assert.ok(!labels.includes('VALE') && labels.includes('9'));
++});
+diff --git a/src/game/openWorld/isometricRenderer.ts b/src/game/openWorld/isometricRenderer.ts
+index 68a36b4..ea2ec78 100644
+--- a/src/game/openWorld/isometricRenderer.ts
++++ b/src/game/openWorld/isometricRenderer.ts
+@@ -1,3 +1,5 @@
++import { drawStreetAthlete, streetAngle } from './streetAthlete';
++import type { PlayerRecord } from '../../data/football/types';
+ /**
+  * FOOTBALL BLITZ 2027 — 2.5D Isometric Architectural Open World & Interior Renderer
+  *
+@@ -1897,7 +1899,7 @@ function drawTrafficVehicle(
+  * and visually diverse city NPCs (varied hairstyles, outfits, jackets/coats/jerseys, accessories,
+  * seated postures, natural idle breathing, and expressive gesturing animations).
+  */
+-function drawCharacterSprite(
++export function drawCharacterSprite(
+   ctx: CanvasRenderingContext2D,
+   params: {
+     x: number;
+@@ -1918,6 +1920,8 @@ function drawCharacterSprite(
+     isMoving?: boolean;
+     speedRatio?: number;
+     facingDir?: number;
++    record?: PlayerRecord;
++    viewAngle?: number;
+     isPlayer?: boolean;
+     label?: string;
+     speechBubble?: string | null;
+@@ -1982,14 +1986,19 @@ function drawCharacterSprite(
+   // Crisp player broadcast ground ring (subtle directional halo)
+   if (params.isPlayer) {
+     ctx.strokeStyle = gaitAmp > 1.05 ? 'rgba(52, 211, 153, 0.92)' : 'rgba(56, 189, 248, 0.92)';
+-    ctx.lineWidth = Math.max(1.5, 2.0 * s);
++    ctx.lineWidth = Math.max(1.15, 0.75 * s);
+     ctx.beginPath();
+-    ctx.ellipse(pos.sx, pos.sy + 0.4 * s, 11.4 * s, 6.2 * s, 0, 0, Math.PI * 2);
++    ctx.ellipse(pos.sx, pos.sy + 0.4 * s, 9.3 * s, 4.4 * s, 0, 0, Math.PI * 2);
+     ctx.stroke();
+     ctx.fillStyle = gaitAmp > 1.05 ? 'rgba(52, 211, 153, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+     ctx.fill();
+   }
+ 
++  const tx = pos.sx + leanX;
++  let headY: number;
++  if (params.isPlayer && !params.isSeated) {
++    headY = drawStreetAthlete(ctx,params,pos.sx,pos.sy,s,gaitAmp,params.timeOfDay==='night');
++  } else {
+   // Backpack drawn behind torso when equipped
+   if (!params.isPlayer && params.accessory === 'backpack') {
+     ctx.fillStyle = '#334155';
+@@ -2002,7 +2011,7 @@ function drawCharacterSprite(
+   const drawLimbLeg = (hipOffX: number, footSwing: number, footLift: number, isBack: boolean) => {
+     const hipX = pos.sx + hipOffX;
+     const hipY = pos.sy - 8.2 * s - bob;
+-    const kneeX = hipX + footSwing * 0.58 + (moving ? 0.6 * s : 0);
++    const kneeX = hipX + footSwing * 0.58 + (moving ? (params.facingDir ?? 1)*0.6*s : 0);
+     const kneeY = params.isSeated ? pos.sy - 4.2 * s : pos.sy - 4.4 * s - footLift * 0.6;
+     const footX = hipX + footSwing;
+     const footY = params.isSeated ? pos.sy - 0.8 * s : pos.sy - 0.6 * s - footLift;
+@@ -2029,8 +2038,12 @@ function drawCharacterSprite(
+     // Sculpted sneaker / football boot
+     ctx.fillStyle = params.isPlayer ? '#f8fafc' : '#1e293b';
+     ctx.beginPath();
+-    ctx.ellipse(footX + 0.7 * s, footY + 0.3 * s, 2.35 * s, 1.25 * s, 0, 0, Math.PI * 2);
++    ctx.ellipse(footX + (params.facingDir ?? 1)*0.7*s, footY + 0.3 * s, 2.35 * s, 1.25 * s, 0, 0, Math.PI * 2);
+     ctx.fill();
++    if (!params.isPlayer && s >= .95) {
++      ctx.fillStyle = '#c9d6e2';
++      ctx.fillRect(footX + ((params.facingDir ?? 1)*.7 - 1.87)*s,footY+.83*s,3.74*s,.47*s);
++    }
+     if (params.isPlayer) {
+       ctx.fillStyle = params.accentColor ?? '#38bdf8';
+       ctx.fillRect(footX - 0.6 * s, footY - 0.1 * s, 2.2 * s, 0.65 * s);
+@@ -2048,7 +2061,6 @@ function drawCharacterSprite(
+   // Tapered athletic torso / coat / jacket / hoodie / Football Blitz kit jersey
+   const torsoTopY = pos.sy - 18.6 * s - bob;
+   const torsoH = params.outfitStyle === 'coat' ? 13.4 * s : 11.4 * s;
+-  const tx = pos.sx + leanX;
+   ctx.fillStyle = params.shirtColor;
+   ctx.beginPath();
+   ctx.moveTo(tx - 5.5 * wS, torsoTopY + 1.8 * s);
+@@ -2058,6 +2070,17 @@ function drawCharacterSprite(
+   ctx.closePath();
+   ctx.fill();
+ 
++  if (s >= .92) {
++    ctx.strokeStyle='rgba(5,12,23,.48)';
++    ctx.lineWidth=.65*s;
++    ctx.stroke();
++    ctx.beginPath();
++    ctx.moveTo(tx-4.1*wS,torsoTopY+2.1*s);
++    ctx.lineTo(tx-2.3*wS,torsoTopY+1.6*s);
++    ctx.lineTo(tx-1.5*wS,torsoTopY+2.5*s);
++    ctx.strokeStyle='rgba(255,255,255,.38)';
++    ctx.stroke();
++  }
+   // Subtle side shading for 3D cylindrical torso volume
+   ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+   ctx.beginPath();
+@@ -2183,7 +2206,7 @@ function drawCharacterSprite(
+   // Modeled Neck & Head with soft cheek lighting (exact Career skinTone & hairColor)
+   ctx.fillStyle = params.skinTone;
+   ctx.fillRect(tx - 1.45 * s, torsoTopY - 1.6 * s, 2.9 * s, 2.4 * s);
+-  const headY = torsoTopY - 4.4 * s;
++  headY = torsoTopY - 4.4 * s;
+   ctx.fillStyle = params.skinTone;
+   ctx.beginPath();
+   ctx.ellipse(tx, headY, 4.55 * s, 4.9 * s, 0, 0, Math.PI * 2);
+@@ -2199,10 +2222,17 @@ function drawCharacterSprite(
+   ctx.ellipse(tx, headY, 4.55 * s, 4.9 * s, 0, 0, Math.PI * 2);
+   ctx.stroke();
+ 
+-  // Hairstyles (player keeps iconic clean athletic fade; NPCs get distinct styles)
++  // Seated characters and pedestrians retain outfit-specific accessories.
+   const hs = params.isPlayer ? 'short' : (params.hairStyle ?? 'short');
+   ctx.fillStyle = params.hairColor;
+-  if (hs === 'cap') {
++  if (hs === 'fade') {
++    ctx.beginPath();
++    ctx.roundRect(tx-4.4*s,headY-5.1*s,8.8*s,4.2*s,1.8*s);
++    ctx.fill();
++    ctx.fillStyle='rgba(18,21,29,.48)';
++    ctx.fillRect(tx-4.42*s,headY-1.6*s,1.12*s,2.6*s);
++    ctx.fillRect(tx+3.30*s,headY-1.6*s,1.12*s,2.6*s);
++  } else if (hs === 'cap') {
+     ctx.fillStyle = params.accentColor ?? '#1e293b';
+     ctx.beginPath();
+     ctx.arc(tx, headY - 1.2 * s, 4.8 * s, Math.PI, Math.PI * 2);
+@@ -2239,21 +2269,39 @@ function drawCharacterSprite(
+     ctx.fill();
+   }
+ 
++  const away = params.viewAngle !== undefined && Math.sin(params.viewAngle)<-.48;
++  if (away) {
++    ctx.fillStyle=params.hairColor;
++    ctx.beginPath();
++    ctx.ellipse(tx,headY+.25*s,4.36*s,3.4*s,0,0,Math.PI*2);
++    ctx.fill();
++  } else {
+   // Subtle eyes when zoomed comfortably
+   if (s >= 0.78 && !params.isBodyguard && params.accessory !== 'sunglasses') {
+     ctx.fillStyle = '#0f172a';
+     ctx.beginPath();
+     ctx.arc(tx - 1.5 * s, headY + 0.1 * s, 0.6 * s, 0, Math.PI * 2);
++    ctx.moveTo(tx + 2.1*s,headY+.1*s);
+     ctx.arc(tx + 1.5 * s, headY + 0.1 * s, 0.6 * s, 0, Math.PI * 2);
+     ctx.fill();
+   }
+ 
++  if (s>=.9) {
++    ctx.strokeStyle='rgba(43,20,18,.58)';
++    ctx.lineWidth=.6*s;
++    ctx.beginPath();
++    ctx.moveTo(tx-s,headY+2*s);
++    ctx.quadraticCurveTo(tx,headY+(params.isTalking?3.1:2.4)*s,tx+s,headY+2*s);
++    ctx.stroke();
++  }
+   // Bodyguard / VIP sunglasses
+   if (params.isBodyguard || params.accessory === 'sunglasses') {
+     ctx.fillStyle = '#020617';
+     ctx.fillRect(tx - 3.2 * s, headY - 0.8 * s, 6.4 * s, 1.8 * s);
+   }
+ 
++  }
++  }
+   // Fan request icon indicator above recognising supporters
+   if (params.hasFanBadge && !params.speechBubble) {
+     ctx.fillStyle = '#f59e0b';
+@@ -2289,13 +2337,18 @@ function drawCharacterSprite(
+     ctx.restore();
+   } else if (params.label && (params.isPlayer || params.isBodyguard)) {
+     ctx.save();
+-    ctx.font = `700 ${Math.round(9.5 * Math.max(0.85, cam.zoom))}px "Plus Jakarta Sans", sans-serif`;
++    ctx.font = `700 ${Math.min(14, Math.round(10 * Math.max(0.95, cam.zoom)))}px "Plus Jakarta Sans", sans-serif`;
+     const tw = ctx.measureText(params.label).width;
+-    const by = headY - 12.5 * s;
+-    ctx.fillStyle = params.isPlayer ? 'rgba(14, 165, 233, 0.92)' : 'rgba(15, 23, 42, 0.85)';
++    const by = headY - Math.max(11 * s, 11 + 6*s);
++    ctx.fillStyle = params.isPlayer ? 'rgba(8, 23, 43, 0.94)' : 'rgba(15, 23, 42, 0.85)';
+     ctx.beginPath();
+-    ctx.roundRect(tx - tw * 0.5 - 5, by - 7.5, tw + 10, 15, 4);
++    ctx.roundRect(tx - tw * .5 - 8, by - 9.5, tw + 16, 19, 8);
+     ctx.fill();
++    if (params.isPlayer) {
++      ctx.lineWidth=1.25;
++      ctx.strokeStyle=gaitAmp>1.05?'#44ebbb':'#60d5ff';
++      ctx.stroke();
++    }
+     ctx.fillStyle = '#ffffff';
+     ctx.textAlign = 'center';
+     ctx.textBaseline = 'middle';
+@@ -2313,6 +2366,7 @@ export interface RenderCityFrameParams {
+     y: number;
+     walkPhase: number;
+     name: string;
++    record?: PlayerRecord;
+     skinTone: string;
+     hairColor: string;
+     shirtColor: string;
+@@ -3160,6 +3214,8 @@ export function renderOpenWorldCityFrame(params: RenderCityFrameParams): void {
+             shirtColor: npc.shirtColor,
+             trouserColor: npc.trouserColor,
+             accentColor: npc.accentColor,
++            viewAngle: streetAngle(npc.facingAngle),
++            facingDir: Math.cos(streetAngle(npc.facingAngle)) >= 0 ? 1 : -1,
+             hairStyle: npc.hairStyle,
+             outfitStyle: npc.outfitStyle,
+             accessory: npc.accessory,
+@@ -3217,7 +3273,7 @@ export function renderOpenWorldCityFrame(params: RenderCityFrameParams): void {
+     });
+   }
+ 
+-  // Player Career character (authentic Football Blitz 2027 2D athletic sprite preserved!)
++  // The same career identity feeds the outdoor and interior athlete.
+   queue.push({
+     depth: player.x + player.y,
+     draw: () =>
+@@ -3226,6 +3282,8 @@ export function renderOpenWorldCityFrame(params: RenderCityFrameParams): void {
+         {
+           x: player.x,
+           y: player.y,
++          record: player.record,
++          viewAngle: streetAngle(player.facingAngle),
+           skinTone: player.skinTone,
+           hairColor: player.hairColor,
+           shirtColor: player.shirtColor,
+@@ -3235,7 +3293,7 @@ export function renderOpenWorldCityFrame(params: RenderCityFrameParams): void {
+           isMoving: player.isMoving,
+           speedRatio: player.speedRatio,
+           facingDir:
+-            player.facingAngle !== undefined ? (Math.cos(player.facingAngle) >= 0 ? 1 : -1) : 1,
++            player.facingAngle !== undefined ? (Math.cos(streetAngle(player.facingAngle)) >= 0 ? 1 : -1) : 1,
+           isPlayer: true,
+           label: player.name,
+           shadowQuality: shadowTier,
+@@ -3435,6 +3493,7 @@ export function renderOpenWorldInteriorFrame(params: {
+     y: number;
+     walkPhase: number;
+     name: string;
++    record?: PlayerRecord;
+     skinTone: string;
+     hairColor: string;
+     shirtColor: string;
+@@ -3927,6 +3986,8 @@ export function renderOpenWorldInteriorFrame(params: {
+         {
+           x: player.x,
+           y: player.y,
++          record: player.record,
++          viewAngle: streetAngle(player.facingAngle),
+           skinTone: player.skinTone,
+           hairColor: player.hairColor,
+           shirtColor: player.shirtColor,
+@@ -3936,7 +3997,7 @@ export function renderOpenWorldInteriorFrame(params: {
+           isMoving: player.isMoving,
+           speedRatio: player.speedRatio,
+           facingDir:
+-            player.facingAngle !== undefined ? (Math.cos(player.facingAngle) >= 0 ? 1 : -1) : 1,
++            player.facingAngle !== undefined ? (Math.cos(streetAngle(player.facingAngle)) >= 0 ? 1 : -1) : 1,
+           simTimeSec: params.simTimeSec,
+           isPlayer: true,
+           label: player.name,
+diff --git a/src/game/openWorld/streetAthlete.ts b/src/game/openWorld/streetAthlete.ts
+new file mode 100644
+index 0000000..8924ead
+--- /dev/null
++++ b/src/game/openWorld/streetAthlete.ts
+@@ -0,0 +1,183 @@
++import { getPlayerAppearanceProfile, shadeHex } from '../playerAppearance';
++import { drawHeadAndFace } from '../playerRenderer';
++import type { PlayerRecord } from '../../data/football/types';
++import type { PlayerRole } from '../types';
++
++export interface StreetLook {
++  record?: PlayerRecord;
++  viewAngle?: number;
++  skinTone: string;
++  hairColor: string;
++  shirtColor: string;
++  trouserColor: string;
++  accentColor?: string;
++  label?: string;
++  facingDir?: number;
++  walkPhase: number;
++  simTimeSec?: number;
++}
++
++export function streetAngle(worldAngle = 0) {
++  // Isometric basis: screen X = dx - dy, depth = dx + dy.
++  return worldAngle + Math.PI / 4;
++}
++
++const slots: Partial<Record<PlayerRecord['primaryPosition'], PlayerRole>> = {
++  CB: 'LCB',
++  CF: 'ST',
++  RM: 'RW',
++  LM: 'LW',
++  LWB: 'LB',
++  RWB: 'RB',
++};
++
++export function streetProfile(p: StreetLook) {
++  const r = p.record;
++  const pos = r?.primaryPosition ?? 'ST';
++  return getPlayerAppearanceProfile({
++    id: r?.id ?? p.label ?? 'street',
++    playerRecordId: r?.id,
++    team: 'blue',
++    role: slots[pos] ?? (pos as PlayerRole),
++    number: r?.shirtNumber ?? 10,
++    name: r?.shortName ?? p.label ?? 'Player',
++    fullName: r?.fullName,
++    skinTone: p.skinTone,
++    hairColor: p.hairColor,
++    age: r?.age,
++    heightCm: r?.heightCm,
++    attributes: r?.attributes,
++  });
++}
++
++// Local coordinates use the ground contact as the origin, independent of zoom.
++export function drawStreetAthlete(
++  ctx: CanvasRenderingContext2D,
++  p: StreetLook,
++  x: number,
++  y: number,
++  s: number,
++  gait: number,
++  night: boolean,
++) {
++  const a = streetProfile(p);
++  const angle = p.viewAngle ?? (p.facingDir === -1 ? Math.PI : 0);
++  const dx = Math.cos(angle),
++    dz = Math.sin(angle);
++  const dir = dx < 0 ? -1 : 1;
++  const rear = dz < -0.48;
++  const speed = Math.min(1.3, gait);
++  const swing = Math.sin(p.walkPhase) * speed;
++  const recovery = Math.cos(p.walkPhase) * speed;
++  const bob = speed > 0.04 ? Math.abs(swing) * 0.88 : Math.sin((p.simTimeSec ?? 0) * 2.5) * 0.16;
++  const lean = dx * speed * 1.55;
++  const ink = '#101728',
++    trim = p.accentColor ?? '#e0f2fe';
++  const z = s * a.heightScale;
++  ctx.save();
++  ctx.translate(x, y);
++  ctx.scale(z, z);
++  ctx.lineCap = 'round';
++  ctx.lineJoin = 'round';
++  function line(x1: number, y1: number, x2: number, y2: number, width: number, color: string) {
++    ctx.strokeStyle = color;
++    ctx.lineWidth = width;
++    ctx.beginPath();
++    ctx.moveTo(x1, y1);
++    ctx.lineTo(x2, y2);
++    ctx.stroke();
++  }
++  function leg(side: number) {
++    const lift = Math.max(0, side * recovery);
++    const step = side * swing;
++    const hip = side * 1.94 * a.legBulkScale * (1 - 0.76 * Math.abs(dx) * Math.min(1, speed));
++    const knee = hip + dx * (step * 2.65 + lift * 1.6 + 0.35);
++    const ky = -6.7 - lift * 2.3 - bob * 0.35;
++    const foot = hip + dx * (step * 5.35 - lift * 1.7);
++    const fy = -1.35 - lift * 2.75 + dz * step * 1.35 + (side === dir ? 0.4 : -0.4) * Math.abs(dx);
++    const far = side !== dir;
++    const pants = far ? '#182237' : '#293951';
++    line(hip, -12 - bob, knee, ky, 3.8, ink);
++    line(knee, ky, foot, fy, 3.05, ink);
++    line(hip, -12 - bob, knee, ky, 3.15, pants);
++    line(knee, ky, foot, fy, 2.45, pants);
++    line(hip + side, -12 - bob, knee + side, ky, 0.54, far ? '#63738a' : trim);
++    line(knee - 0.55, ky, foot - 0.55, fy, 0.45, '#52657d');
++    ctx.save();
++    ctx.translate(foot, fy);
++    ctx.scale(dir, 1);
++    ctx.rotate(lift * 0.43);
++    ctx.fillStyle = far ? '#b6c6da' : '#f8fafc';
++    ctx.strokeStyle = ink;
++    ctx.lineWidth = 0.5;
++    ctx.beginPath();
++    ctx.moveTo(-1.38, 0.84);
++    ctx.lineTo(-1.18, -0.98);
++    ctx.lineTo(0.85, -1.16);
++    ctx.quadraticCurveTo(1.3, -0.4, 2.4, -0.19);
++    ctx.quadraticCurveTo(3.2, 0, 3, 0.93);
++    ctx.closePath();
++    ctx.fill();
++    ctx.stroke();
++    line(-0.9, 0.42, 2.6, 0.48, 0.46, '#64748b');
++    line(-0.45, -0.4, 0.5, -0.18, 0.58, trim);
++    ctx.restore();
++  }
++  function arm(side: number) {
++    const shoulder = side * 4 * a.shoulderScale + lean;
++    const move = -side * swing * dx;
++    const elbow = shoulder + side * 0.97 + move * 1.8;
++    const hand = elbow + move * 1.8 + speed * dx * 1.6;
++    const hy = -13.1 - bob - speed * 2.45 - side * swing * dz * 1.6;
++    line(shoulder, -21 - bob, elbow, -16.9 - bob, 3.5, ink);
++    line(elbow, -16.9 - bob, hand, hy, 2.75, ink);
++    line(shoulder, -21 - bob, elbow, -16.9 - bob, 2.8, p.shirtColor);
++    line(elbow, -16.9 - bob, hand, hy, 2.1, p.trouserColor);
++    line(shoulder - 0.7, -21.5 - bob, elbow - 0.7, -17.4 - bob, 0.52, trim);
++    line(hand, hy, hand + 0.18 * dir, hy + 0.85, 1.86, a.skinBase);
++  }
++  // As a foot lifts, keep the supporting shoe on the ground plane.
++  leg(-dir);
++  leg(dir);
++  arm(-dir);
++  ctx.save();
++  ctx.translate(0, -bob);
++  ctx.transform(a.shoulderScale, 0, -lean / 10, 1, -1.2 * lean, 0);
++  const cloth = ctx.createLinearGradient(-5, -22, 5, -13);
++  cloth.addColorStop(0, shadeHex(p.shirtColor, 0.24));
++  cloth.addColorStop(0.48, p.shirtColor);
++  cloth.addColorStop(1, shadeHex(p.shirtColor, -0.32));
++  ctx.fillStyle = cloth;
++  ctx.strokeStyle = ink;
++  ctx.lineWidth = 0.72;
++  ctx.beginPath();
++  ctx.moveTo(-4, -11);
++  ctx.lineTo(-5, -20.5);
++  ctx.quadraticCurveTo(-4.8, -23.7, 0, -23.5);
++  ctx.quadraticCurveTo(4.8, -23.7, 5, -20.5);
++  ctx.lineTo(4, -11);
++  ctx.quadraticCurveTo(0, -10.3, -4, -11);
++  ctx.fill();
++  ctx.stroke();
++  line(-3.6, -11.8, 3.6, -11.8, 1.1, ink);
++  line(-4, -19.9, 0, -17.9, 1.15, trim);
++  line(0, -17.9, 4, -19.9, 1.15, trim);
++  if (rear) {
++    line(-2.7, -21.1, 0, -19.5, 2.5, ink);
++    line(0, -19.5, 2.7, -21.1, 2.5, ink);
++    line(-1, -15, 1, -15, 0.7, trim);
++  } else {
++    line(0, -22, 0, -12, 0.66, ink);
++    line(0.26, -20, 0.26, -12.5, 0.26, '#ecfeff');
++    line(-3.3, -15, -2.1, -13.6, 0.6, ink);
++    line(3.3, -15, 2.1, -13.6, 0.6, ink);
++  }
++  line(-3.8, -21.5, -2, -22.3, 0.62, night ? '#95dbff' : 'rgba(255,255,255,.65)');
++  ctx.restore();
++  arm(dir);
++  ctx.translate(lean + dx * 0.36, -26.65 - bob);
++  ctx.scale(0.675, 0.675);
++  drawHeadAndFace(ctx, 0, 0, dir, 1, a, false, s >= 1.15, dz);
++  ctx.restore();
++  return y - (26.65 + bob) * z;
++}
+diff --git a/src/game/playerAppearance.ts b/src/game/playerAppearance.ts
+index d8ce59a..4c05fca 100644
+--- a/src/game/playerAppearance.ts
++++ b/src/game/playerAppearance.ts
+@@ -198,7 +198,7 @@ export function getPlayerAppearanceProfile(p: Pick<
+   Player,
+   'id' | 'team' | 'role' | 'number' | 'name' | 'hairColor' | 'skinTone' | 'playerRecordId' | 'fullName' | 'age' | 'heightCm' | 'attributes'
+ >): PlayerAppearanceProfile {
+-  const key = `${p.playerRecordId ?? ''}|${p.id}|${p.name}|${p.skinTone}|${p.hairColor}|${p.age ?? ''}|${p.heightCm ?? ''}|${p.role}`;
++  const key = `${p.playerRecordId ?? ''}|${p.fullName ?? ''}|${p.team}|${p.number}|${p.attributes?.physicality ?? ''}|${p.id}|${p.name}|${p.skinTone}|${p.hairColor}|${p.age ?? ''}|${p.heightCm ?? ''}|${p.role}`;
+   const cached = appearanceCache.get(key);
+   if (cached) return cached;
+ 
+diff --git a/src/game/playerRenderer.ts b/src/game/playerRenderer.ts
+index 67cc9aa..63916bb 100644
+--- a/src/game/playerRenderer.ts
++++ b/src/game/playerRenderer.ts
+@@ -471,7 +471,8 @@ function drawTorsoAndKit(
+   breathOffset: number,
+   twistOffset: number,
+   highDetail: boolean,
+-  isGk = false
++  isGk = false,
++  backName = ''
+ ): void {
+   const shW = (isGk ? 9.45 : 9.0) * app.shoulderScale * s;
+   const waistW = 7.4 * app.shoulderScale * app.waistScale * s;
+@@ -618,6 +619,44 @@ function drawTorsoAndKit(
+     }
+   }
+ 
++  // Shoulder piping and diagonal tension folds stay inside the shirt.
++  if (highDetail) {
++    ctx.save();
++    traceTorsoPath();
++    ctx.clip();
++    ctx.strokeStyle = kit.trimColor;
++    ctx.lineWidth = 0.72 * s;
++    for (let side = -1; side <= 1; side += 2) {
++      ctx.beginPath();
++      ctx.moveTo(side * 3.3 * s, topY + 0.15*s);
++      ctx.lineTo(side * shW, topY + 2.1*s);
++      ctx.stroke();
++      ctx.fillStyle = 'rgba(6,14,29,.22)';
++      ctx.beginPath();
++      ctx.moveTo(side * waistW, botY - 6*s);
++      ctx.lineTo(side * waistW * .38, botY - 2*s);
++      ctx.lineTo(side * waistW, botY - 4*s);
++      ctx.fill();
++    }
++    ctx.restore();
++  }
++
++  if (backName) {
++    ctx.fillStyle = kit.trimColor;
++    ctx.fillRect(-3*s, topY, 6*s, .95*s);
++    if (highDetail) {
++      ctx.save();
++      ctx.font = 'bold '+(2.65*s)+'px sans-serif';
++      ctx.textAlign = 'center';
++      ctx.textBaseline = 'middle';
++      ctx.lineWidth = .65*s;
++      ctx.strokeStyle = kit.numberOutline;
++      ctx.fillStyle = kit.numberColor;
++      ctx.strokeText(backName,0,topY+3*s,12*s);
++      ctx.fillText(backName,0,topY+3*s,12*s);
++      ctx.restore();
++    }
++  } else {
+   // Tailored Jersey Collar
+   if (kit.collarStyle === 'v_neck' || kit.collarStyle === 'split_v') {
+     ctx.fillStyle = kit.trimColor;
+@@ -648,8 +687,10 @@ function drawTorsoAndKit(
+     ctx.stroke();
+   }
+ 
++  }
++
+   // Crisp miniature club crest on upper chest
+-  if (highDetail) {
++  if (highDetail && !backName) {
+     const crestX = dirSign * 4.0 * s + twistOffset * 0.25;
+     const crestY = topY + 4.3 * s;
+     ctx.fillStyle = kit.crestPrimary;
+@@ -681,7 +722,7 @@ function drawTorsoAndKit(
+   ctx.textAlign = 'center';
+   ctx.textBaseline = 'middle';
+   const numX = twistOffset * 0.35 + (mirrorNumber ? -0.4 * s : 0.4 * s);
+-  const numY = -27.6 * s + breathOffset * 0.5 * s;
++  const numY = (backName ? -26.6 : -27.6) * s + breathOffset * 0.5 * s;
+ 
+   ctx.save();
+   if (mirrorNumber) {
+@@ -697,7 +738,7 @@ function drawTorsoAndKit(
+   ctx.restore();
+ }
+ 
+-function drawHeadAndFace(
++export function drawHeadAndFace(
+   ctx: CanvasRenderingContext2D,
+   headX: number,
+   headY: number,
+@@ -705,10 +746,11 @@ function drawHeadAndFace(
+   s: number,
+   app: PlayerAppearanceProfile,
+   isCelebrating: boolean,
+-  highDetail: boolean
++  highDetail: boolean,
++  depth = 0
+ ): void {
+   const outline = 'rgba(12, 18, 30, 0.86)';
+-  const lw = Math.max(0.95, 1.2 * s);
++  const lw = Math.max(0.8, .94 * s);
+ 
+   // 1. Anatomical Neck & Collarbone Shadow
+   const neckW = 2.65 * s;
+@@ -785,6 +827,20 @@ function drawHeadAndFace(
+   ctx.save();
+   ctx.clip();
+ 
++  if (depth < -0.48) {
++    // Nape and graduated rear hairline, without facial details on the back.
++    ctx.fillStyle = app.hairShadow;
++    ctx.beginPath();
++    ctx.moveTo(-rx,-ry*1.2);
++    ctx.lineTo(rx,-ry*1.2);
++    ctx.lineTo(rx,ry*.24);
++    ctx.quadraticCurveTo(0,ry*.97,-rx,ry*.24);
++    ctx.fill();
++    ctx.fillStyle = app.hairBase;
++    ctx.beginPath();
++    ctx.ellipse(0,-ry*.46,rx,ry*.89,0,0,Math.PI*2);
++    ctx.fill();
++  } else {
+   // Facial hair (rendered softly over lower jaw & chin)
+   if (app.facialHair !== 'none') {
+     if (app.facialHair === 'stubble') {
+@@ -824,10 +880,10 @@ function drawHeadAndFace(
+ 
+   // Distinct facial features (eyes, eyebrows, nose shadow, mouth expression)
+   if (highDetail || s >= 0.72) {
+-    const faceOffset = dirSign * 1.55 * s;
+-    const eyeY = -0.35 * s;
+-    const nearEyeX = faceOffset + dirSign * 1.55 * s;
+-    const farEyeX = faceOffset - dirSign * 1.55 * s;
++    const faceOffset = dirSign * (1.75 - 1.62 * Math.max(0,depth)) * s;
++    const eyeY = 0.12 * s;
++    const nearEyeX = faceOffset + dirSign * 1.72 * s;
++    const farEyeX = faceOffset - dirSign * 1.72 * s;
+ 
+     // Eyebrows
+     ctx.strokeStyle = app.hairShadow;
+@@ -845,12 +901,14 @@ function drawHeadAndFace(
+       ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
+       ctx.beginPath();
+       ctx.ellipse(farEyeX, eyeY, 0.95 * s, 0.65 * s, 0, 0, Math.PI * 2);
++      ctx.moveTo(nearEyeX+.95*s,eyeY);
+       ctx.ellipse(nearEyeX, eyeY, 0.95 * s, 0.65 * s, 0, 0, Math.PI * 2);
+       ctx.fill();
+     }
+     ctx.fillStyle = app.eyeColor;
+     ctx.beginPath();
+     ctx.arc(farEyeX + dirSign * 0.2 * s, eyeY, 0.56 * s, 0, Math.PI * 2);
++    ctx.moveTo(nearEyeX + dirSign * 0.2*s + .56*s, eyeY);
+     ctx.arc(nearEyeX + dirSign * 0.2 * s, eyeY, 0.56 * s, 0, Math.PI * 2);
+     ctx.fill();
+ 
+@@ -863,7 +921,7 @@ function drawHeadAndFace(
+     ctx.stroke();
+ 
+     // Natural mouth (composed determination in play, joyful cheer on goal celebration!)
+-    const mouthY = 2.65 * s;
++    const mouthY = 2.86 * s;
+     if (isCelebrating) {
+       ctx.fillStyle = '#7f1d1d';
+       ctx.beginPath();
+@@ -881,6 +939,7 @@ function drawHeadAndFace(
+     }
+   }
+ 
++  }
+   ctx.restore(); // release head clip
+ 
+   // Crisp head outline
+@@ -993,14 +1052,17 @@ function drawPlayerHairstyle(
+       break;
+     }
+     case 'slick_back': {
++      ctx.save();
++      ctx.scale(dirSign,1);
+       ctx.beginPath();
+-      ctx.moveTo(-rx * 0.98, -ry * 0.18);
+-      ctx.quadraticCurveTo(-dirSign * rx * 1.12, -ry * 1.18, dirSign * rx * 0.55, -ry * 1.06);
+-      ctx.quadraticCurveTo(rx * 1.02, -ry * 0.78, rx * 0.94, -ry * 0.22);
+-      ctx.quadraticCurveTo(0, -ry * 0.52, -rx * 0.98, -ry * 0.18);
++      ctx.moveTo(-rx, .15*ry);
++      ctx.bezierCurveTo(-1.3*rx,-1.08*ry,-.35*rx,-1.2*ry,.76*rx,-1.28*ry);
++      ctx.quadraticCurveTo(1.1*rx,-.95*ry,.88*rx,-.43*ry);
++      ctx.quadraticCurveTo(.2*rx,-.7*ry,-.55*rx,-.22*ry);
+       ctx.closePath();
+       ctx.fill();
+       ctx.stroke();
++      ctx.restore();
+       break;
+     }
+     case 'side_part': {
+@@ -1042,24 +1104,38 @@ function drawPlayerHairstyle(
+     }
+     case 'short_fade':
+     default: {
+-      // Clean modern fade: faded temples + crisp fuller crown
++      ctx.save();
++      ctx.scale(dirSign,1);
+       ctx.beginPath();
+-      ctx.arc(-dirSign * 0.25 * s, -ry * 0.42, rx * 1.02, Math.PI * 0.92, Math.PI * 2.08);
+-      ctx.quadraticCurveTo(0, -ry * 0.45, -rx * 0.96, -ry * 0.28);
++      ctx.moveTo(-rx,.2*ry);
++      ctx.lineTo(-rx,-.63*ry);
++      ctx.quadraticCurveTo(-.9*rx,-1.22*ry,-.2*rx,-1.17*ry);
++      ctx.lineTo(.66*rx,-1.1*ry);
++      ctx.quadraticCurveTo(1.12*rx,-.92*ry,.96*rx,-.42*ry);
++      ctx.lineTo(-.29*rx,-.43*ry);
++      ctx.lineTo(-.64*rx,.08*ry);
+       ctx.closePath();
+-      ctx.fill();
+-      ctx.stroke();
++      ctx.fill();ctx.stroke();
++      if(highDetail){
++        ctx.fillStyle='rgba(255,255,255,.18)';
++        ctx.fillRect(-rx*.91,-ry*.34,rx*.35,ry*.28);
++      }
++      ctx.restore();
+       break;
+     }
+   }
+ 
+-  // Subtle top specular hair sheen
++  // Short directional highlights follow the part instead of a halo.
+   if (highDetail && app.hairstyle !== 'buzz' && app.hairstyle !== 'afro') {
+-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+-    ctx.lineWidth = Math.max(0.8, 1.05 * s);
++    ctx.strokeStyle = 'rgba(255,255,255,.19)';
++    ctx.lineWidth = .58*s;
+     ctx.lineCap = 'round';
+     ctx.beginPath();
+-    ctx.arc(0, -ry * 0.42, rx * 0.72, Math.PI * 1.22, Math.PI * 1.72);
++    for (let i=0;i<3;i++) {
++      const px = (-.58+i*.31)*rx*dirSign;
++      ctx.moveTo(px,-ry*.72);
++      ctx.quadraticCurveTo(px+.13*rx*dirSign,-ry*.93,px+.33*rx*dirSign,-ry*.94);
++    }
+     ctx.stroke();
+   }
+ }
+@@ -1091,7 +1167,9 @@ export function drawIllustratedPlayer(
+   const strideAmp = 0.22 + animTier * 0.78;
+   const stride = speed > 10 ? Math.sin(p.runCycle) * strideAmp : 0;
+   const strideCos = speed > 10 ? Math.cos(p.runCycle) * strideAmp : 0;
+-  const faceRight = Math.cos(p.facing) >= 0;
++  const depth = Math.sin(p.facing);
++  const across = Math.cos(p.facing);
++  const faceRight = across >= 0;
+   const dirSign = faceRight ? 1 : -1;
+ 
+   const isGk = p.role === 'GK';
+@@ -1409,7 +1487,7 @@ export function drawIllustratedPlayer(
+   } else {
+     // Athletic forward lean + acceleration/braking pitch + turning bank + first-touch cushion + physical collision recoil
+     const accelPitch = (p.accelLean ?? 0) * 0.095 * dirSign;
+-    const forwardLean = animTier * 0.15 * dirSign + accelPitch;
++    const forwardLean = (speed > 12 ? animTier * .13 * across : 0) + accelPitch;
+     const bankLean = p.turnLean * 0.14;
+     const kickTorsoTilt = dirSign * kickTorsoLean;
+     const standingLungeLean = standingTackleFrac * 0.28 * standingTackleSign;
+@@ -1437,6 +1515,7 @@ export function drawIllustratedPlayer(
+       ? Math.abs(Math.sin(p.runCycle)) * (1.0 + animTier * 1.85) * s
+       : 0;
+   ctx.translate(0, -bob);
++  if (!celPose && !p.isSlideTackling && !p.diveTimer) ctx.scale(.92 + .045*Math.abs(depth),1);
+ 
+   // Subtle natural breathing motion when idling + athletic torso counter-twist during sprint
+   const breathOffset = speed < 15 && !scorerPose ? Math.sin(state.time * 2.6 + p.number) * 0.32 : 0;
+@@ -1445,7 +1524,10 @@ export function drawIllustratedPlayer(
+   const outline = 'rgba(12, 18, 30, 0.86)';
+   const lw = Math.max(1.0, 1.3 * s);
+ 
+-  const legSwing = p.headerAnim > 0 ? 0 : stride * 8.6 * s;
++  // Foreshorten strides along the pitch depth, keeping kicks in their own pose.
++  const running = speed > 18 && !suppressBob && !p.isSlideTackling && !celPose && !p.kickAnim;
++  const drive = running ? animTier : 0;
++  const legSwing = p.headerAnim > 0 ? 0 : stride * (running ? 9.1 * across : 8.6) * s;
+   const kickScale =
+     p.kickStyle === 'shoot' || p.kickStyle === 'clear'
+       ? 12.8
+@@ -1465,12 +1547,15 @@ export function drawIllustratedPlayer(
+     const hipX = offsetX;
+     const hipY = -16.2 * s;
+     const liftPhase = isFront ? Math.max(0, strideCos) : Math.max(0, -strideCos);
+-    const kneeDrive = (speed > 20 ? 1.9 : 0.4) * dirSign * s;
++    const kneeDrive = running ? across * (1.4 + liftPhase * 3.3) * s : 0.4 * dirSign * s;
+     const kneeX = hipX + swing * 0.62 + kneeDrive;
+     const kneeY = -9.0 * s - liftPhase * 1.65 * s - Math.max(0, swing * dirSign * 0.14);
+-    const footX = hipX + swing;
+-    const footLift = liftPhase * (speed > 18 ? 2.4 : 0) * s + Math.max(0, (isFront ? swing : -swing) * dirSign * 0.22);
+-    const footY = -1.0 * s - Math.min(5.2 * s, footLift);
++    const footX = hipX + swing - drive * liftPhase * across * 3.1 * s;
++    const footLift = running
++      ? liftPhase * (2.3 + drive*2.6)*s + Math.max(0,-swing*across*.18)
++      : liftPhase * (speed > 18 ? 2.4 : 0) * s + Math.max(0, (isFront ? swing : -swing) * dirSign * 0.22);
++    const footY = -1.0 * s - Math.min(5.2 * s, footLift) +
++      (running ? (isFront ? 1 : -1) * depth * stride * 3.6 * s : 0);
+     drawAnatomicalLeg(
+       ctx,
+       hipX,
+@@ -1592,7 +1677,9 @@ export function drawIllustratedPlayer(
+   const isRunToScorer = celPose === 'run_to_scorer';
+ 
+   const isGkCatchHold = isGk && (p.catchAnim > 0 || (state.ball.ownerId === p.id && !isGkDistributing && speed < 90));
+-  const armSwing = -stride * 6.5 * s;
++  const armSwing = running ? stride * (4.2 + drive*2.4) * Math.abs(across) * s : -stride * 6.5 * s;
++  const elbowFlex = drive * (3.2 + Math.abs(stride)*2.1) * s;
++  const depthSwing = drive * stride * depth * 3.1 * s;
+   const backShX = -6.4 * app.shoulderScale * s * dirSign;
+   const backShY = (isSlumped ? -32.2 : -33.6 + breathOffset) * s;
+   const backElX = scorerPose
+@@ -1706,7 +1793,7 @@ export function drawIllustratedPlayer(
+                             ? -21 * s
+                             : p.catchAnim > 0
+                               ? -30 * s
+-                              : -22.5 * s - Math.abs(kickArmCounter) * 7.5 * s;
++                              : -22.5 * s - elbowFlex + depthSwing - Math.abs(kickArmCounter) * 7.5 * s;
+ 
+   drawAnatomicalArm(
+     ctx,
+@@ -1724,6 +1811,7 @@ export function drawIllustratedPlayer(
+     highDetail
+   );
+ 
++  const viewDepth = celPose || p.diveTimer>0 || p.isSlideTackling ? 0 : depth;
+   // 5. Anatomical Torso & Detailed Football Kit
+   drawTorsoAndKit(
+     ctx,
+@@ -1736,7 +1824,8 @@ export function drawIllustratedPlayer(
+     breathOffset,
+     twistOffset,
+     highDetail,
+-    isGk
++    isGk,
++    viewDepth < -.48 ? (p.fullName || p.name).trim().split(/\s+/).pop()!.toUpperCase() : ''
+   );
+ 
+   // 6. Front Arm
+@@ -1861,7 +1950,7 @@ export function drawIllustratedPlayer(
+                               ? -41.5 * s
+                               : p.catchAnim > 0
+                                 ? -29 * s
+-                                : -22.2 * s - Math.abs(kickArmCounter) * 5.2 * s;
++                                : -22.2 * s - elbowFlex - depthSwing - Math.abs(kickArmCounter) * 5.2 * s;
+ 
+   drawAnatomicalArm(
+     ctx,
+@@ -1899,7 +1988,8 @@ export function drawIllustratedPlayer(
+     s,
+     app,
+     isAnyCelebrating,
+-    highDetail
++    highDetail,
++    viewDepth
+   );
+ 
+   // 8. Crisp Celebration Hand-Gesture Details (Heart, Shush, Index Sky, Fist Pump)
+END PATCH

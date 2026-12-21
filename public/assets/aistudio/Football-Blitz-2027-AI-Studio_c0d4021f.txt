@@ -1,0 +1,2480 @@
+You are editing my existing Football Blitz 2027 Google AI Studio project. Implement the career lifecycle update now. The unified diff below is the complete implementation against football-blitz-1.zip. Work directly in this project and return a concise change and verification report. Preserve my other edits, original player database, Exhibition mode, media, existing controls, difficulty, contracts and voluntary user retirement.
+
+Integration instructions
+1. Compare package.json, bun.lock, src/data/football/types.ts, attributes.ts and offlineDb.ts, src/game/playerCareer.ts, worldFootballNews.ts, playerCareerStorage.ts, playerCareerSeason.ts, footballPyramid.ts, uefaCompetitions.ts and the career menus against the context below. The canonical state is the current save's worldNews.squadOverrides. Never write AI deltas to the shared offline database.
+2. Apply every diff section once. If a shell is available save just the diff (from diff --git through its final line, with a final newline) outside the source tree, run git apply --check and then git apply on that file from the project root. Otherwise use each @@ hunk as a precise edit. Lines beginning with one space are existing anchors, minus removes the exact old line, plus inserts the new line. Strip only the first diff marker. Do not paste diff metadata into TypeScript. /dev/null identifies the three new files. Add all their plus lines. Retain untouched lines and imports.
+3. If this copy has diverged, locate the named function and matching surrounding expressions, merge the hunk there and keep newer unrelated code. If a change is already present do not add a second call. Keep runtime imports from aiLifecycle to the data/profile builders, and type-only imports back to the career and world types to avoid circular initialization. Install fflate 0.8.2 as a bundled runtime dependency. Use the project's package manager to refresh its active lock when it differs. No external API, database replacement or network request at play time.
+4. Ensure the dashboard awaits prepareLifecycle before either season completion path. In completeCareerSeasonAndStartNext keep old overrides for final fixtures, titles and awards. Pass the finished world to advanceLifecycle exactly once. Pass the resulting overrides to new UEFA fixtures, news reset, national selection and persistence. Keep the existing save key and schema. Existing saves can lack lifecycle and aiJournal. Do not advance AI on normalization, rendering, calendar ticks, or reload. Never apply the creation age limit to loaded players. Retain original voluntary retirement. If a new caller completes seasons, preload all divisions first.
+5. Keep one careerRoster for match selection, offers, rumours, awards and league/UEFA simulations. Apply nationalPool before choosing national squads. Do not use the unfiltered fallback when career data is present. Retain existing player-only negotiations. Generated AI use the same AI market, fee, wage and loan records as other AI players. Club strength proxies academy resources absent from this build. Keep balance configurable. Every retirement belongs in the searchable World News archive. Keep the main news feed bounded.
+6. Existing test fixture changes make creation ages valid. Keep veteran scenarios by setting the simulated current age after creation. Do not delete assertions or change unrelated gameplay to satisfy unrelated baseline tests.
+
+Verification
+Use Node 24 or compatible and install dependencies. In an npm environment use npm install --legacy-peer-deps if peer resolution blocks installation. Execute these commands from the project root.
+npm run lint
+npm run build
+node --import tsx --test src/game/aiLifecycle.test.ts
+node --import tsx scripts/checkCareerWorld.ts
+node --import tsx --test --test-concurrency=3 src/game/*.test.ts src/data/football/*.test.ts
+
+Check all 17 numbered cases and the rolling 25-season scenario. Verify the archive, national and club lineups, transfer market, and reload after a real season in the browser. Test the slider and both buttons at 16, 17 and 18. Try a legacy adult career, rapid double tap, a loan returning to a previous buyer, and a failed write. Check mobile scrolling and a cold offline restart after caching. On target Android measure peak memory, rollover time and save quota including other origin data. Never erase real user saves to test. If an import fails, check exact file case and the bundled fflate dependency. If players reappear, trace which selector omitted the current override. If a reload loses data, inspect both compact formats and normalization before changing the schema. Fix integration errors and rerun affected checks. Report unexecuted checks explicitly. The original snapshot also failed the Championship rating spread and three engine tests involving sprint and full time. Keep those findings separate.
+
+BEGIN UNIFIED DIFF
+diff --git a/bun.lock b/bun.lock
+index 7167d8f..27213f2 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -11,4 +11,5 @@
+         "dotenv": "^17.2.3",
+         "express": "^4.21.2",
++        "fflate": "0.8.2",
+         "lucide-react": "^0.546.0",
+         "motion": "^12.23.24",
+@@ -678,4 +679,6 @@
+     "fetch-blob": ["fetch-blob@3.2.0", "", { "dependencies": { "node-domexception": "^1.0.0", "web-streams-polyfill": "^3.0.3" } }, "sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ=="],
+ 
++    "fflate": ["fflate@0.8.2", "", {}, "sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A=="],
++
+     "filelist": ["filelist@1.0.6", "", { "dependencies": { "minimatch": "^5.0.1" } }, "sha512-5giy2PkLYY1cP39p17Ech+2xlpTRL9HLspOfEgm0L6CwBXBTgsK5ou0JtzYuepxkaQ/tvhCFIJ5uXo0OrM2DxA=="],
+ 
+diff --git a/package.json b/package.json
+index dff7652..f971a2a 100644
+--- a/package.json
++++ b/package.json
+@@ -12,4 +12,5 @@
+   },
+   "dependencies": {
++    "fflate": "0.8.2",
+     "@google/genai": "^2.4.0",
+     "@tailwindcss/vite": "^4.3.3",
+diff --git a/scripts/checkCareerWorld.ts b/scripts/checkCareerWorld.ts
+new file mode 100644
+index 0000000..a53bdcf
+--- /dev/null
++++ b/scripts/checkCareerWorld.ts
+@@ -0,0 +1,55 @@
++// Run independently with node --import tsx scripts/checkCareerWorld.ts
++import assert from 'node:assert/strict';
++import { createDefaultCareerDraft, createAndSavePlayerCareer, completeCareerSeasonAndStartNext, loadPlayerCareerSave } from '../src/game/playerCareer';
++import { prepareLifecycle, careerRoster } from '../src/game/aiLifecycle';
++import { getOfflineClubs, InMemoryDatabaseStorage, setOfflineDatabaseStorage } from '../src/data/football/offlineDb';
++import { UEFA_ASSOCIATION_CLUBS } from '../src/data/football/uefaClubs';
++
++setOfflineDatabaseStorage(new InMemoryDatabaseStorage());
++let data = '';
++const storage = {
++  getItem: () => data,
++  setItem: (_key:string, value:string) => {
++    if(value.length * 2 > 5 * 1024 * 1024) throw new Error('Simulated quota');
++    data=value;
++  },
++  removeItem: () => { data=''; },
++};
++let save=createAndSavePlayerCareer(
++  {...createDefaultCareerDraft(),firstName:'Maro',lastName:'Test'},storage,1760000000000,
++  {clubId:'arsenal',leagueId:'premier-league',expectedSquadRole:'Rotation Player'}
++);
++await prepareLifecycle();
++const clubs=[...getOfflineClubs(),...UEFA_ASSOCIATION_CLUBS];
++let previous=new Map(clubs.flatMap(c=>careerRoster(c.id).map(p=>[p.id,p.age] as const)));
++let archived=0;
++console.log('season,active,retiredTotal,academyActive,saveChars,rolloverMs');
++for(let i=0;i<25;i++){
++  save.calendar!.currentWeekNumber=15;
++  const start=Date.now();
++  const season=save.seasonLabel;
++  completeCareerSeasonAndStartNext(save,storage);
++  const ms=Date.now()-start;
++  save=loadPlayerCareerSave(storage)!;
++  const ov=save.worldNews!.squadOverrides;
++  const world=ov.lifecycle!;
++  assert.equal(world.completed,season);
++  assert.equal(save.player.age,18+i);
++  const current=new Map<string,number>();
++  for(const c of clubs){
++    const roster=careerRoster(c.id,ov);
++    assert.ok(roster.length>=11,c.id);
++    for(const p of roster){
++      assert.ok(!world.retired[p.id]&&!current.has(p.id),p.id);
++      if(previous.has(p.id))assert.equal(p.age,previous.get(p.id)!+1,p.id);
++      else assert.ok(p.age>=16&&p.age<=18,p.id);
++      current.set(p.id,p.age);
++    }
++  }
++  for(const id of previous.keys())assert.ok(current.has(id)||world.retired[id],id);
++  previous=current;
++  const retired=Object.keys(world.retired).length;
++  assert.ok(retired>=archived);
++  archived=retired;
++  console.log([save.seasonLabel,current.size,retired,Object.values(world.academy).flat().length,data.length,ms].join(','));
++}
+diff --git a/src/components/menu/PlayerCareerCreate.tsx b/src/components/menu/PlayerCareerCreate.tsx
+index d53e377..8255bfd 100644
+--- a/src/components/menu/PlayerCareerCreate.tsx
++++ b/src/components/menu/PlayerCareerCreate.tsx
+@@ -409,4 +409,5 @@ export const PlayerCareerCreate: React.FC<PlayerCareerCreateProps> = ({
+                         min={CAREER_MIN_AGE}
+                         max={CAREER_MAX_AGE}
++                        step={1}
+                         value={draft.age}
+                         onChange={(e) =>
+diff --git a/src/components/menu/PlayerCareerDashboard.tsx b/src/components/menu/PlayerCareerDashboard.tsx
+index 123630c..f5360f0 100644
+--- a/src/components/menu/PlayerCareerDashboard.tsx
++++ b/src/components/menu/PlayerCareerDashboard.tsx
+@@ -1,2 +1,3 @@
++import { prepareLifecycle } from '../../game/aiLifecycle';
+ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+ import {
+@@ -1382,5 +1383,21 @@ export const PlayerCareerDashboard: React.FC<PlayerCareerDashboardProps> = ({
+   );
+ 
+-  const handleCompleteSeason = () => {
++  const rolling = React.useRef(false);
++  const [preparing, setPreparing] = useState(false);
++  const runSeasonAction = async (action:()=>void) => {
++    if (rolling.current || isRetired) return;
++    rolling.current=true;
++    setPreparing(true);
++    try {
++      await prepareLifecycle();
++      action();
++    } catch (error) {
++      setStatusBanner(error instanceof Error ? error.message : 'Could not finish season.');
++    } finally {
++      rolling.current=false;
++      setPreparing(false);
++    }
++  };
++  const handleCompleteSeason = () => runSeasonAction(() => {
+     if (isRetired) return;
+     const outcome = completeCareerSeasonAndStartNext(save);
+@@ -1412,5 +1429,5 @@ export const PlayerCareerDashboard: React.FC<PlayerCareerDashboardProps> = ({
+         : `Season ${outcome.completedSeason.seasonLabel} archived (${outcome.completedSeason.appearances} apps).${divisionNote} Now entering Season ${outcome.save.seasonLabel} (Age ${outcome.save.player.age}).`
+     );
+-  };
++  });
+ 
+   const handleAttendAwardCeremony = (
+@@ -1436,5 +1453,5 @@ export const PlayerCareerDashboard: React.FC<PlayerCareerDashboardProps> = ({
+   };
+ 
+-  const handleConfirmRetirePlayer = () => {
++  const handleConfirmRetirePlayer = () => runSeasonAction(() => {
+     const outcome = retireCareerPlayer(save);
+     setConfirmRetirement(false);
+@@ -1447,5 +1464,5 @@ export const PlayerCareerDashboard: React.FC<PlayerCareerDashboardProps> = ({
+       `${player.fullName} has officially announced retirement at age ${outcome.save.player.age}! Final Career Report and Legacy Profile preserved offline.`
+     );
+-  };
++  });
+ 
+   return (
+@@ -1455,4 +1472,5 @@ export const PlayerCareerDashboard: React.FC<PlayerCareerDashboardProps> = ({
+     >
+       <StadiumMenuBackdrop />
++      {preparing && <div role="status" className="absolute inset-0 z-[999] grid place-items-center bg-slate-950/95 text-white">Updating squads and season records…</div>}
+ 
+       <Suspense
+diff --git a/src/components/menu/PlayerCareerPreMatch.tsx b/src/components/menu/PlayerCareerPreMatch.tsx
+index ff00153..35b4de4 100644
+--- a/src/components/menu/PlayerCareerPreMatch.tsx
++++ b/src/components/menu/PlayerCareerPreMatch.tsx
+@@ -184,6 +184,6 @@ export const PlayerCareerPreMatch: React.FC<PlayerCareerPreMatchProps> = ({
+     if (isInternationalMatch) {
+       Promise.all([
+-        loadNationalTeamSquadFromLocalDb(club.id),
+-        loadNationalTeamSquadFromLocalDb(opponent.id),
++        loadNationalTeamSquadFromLocalDb(club.id, save.worldNews?.squadOverrides),
++        loadNationalTeamSquadFromLocalDb(opponent.id, save.worldNews?.squadOverrides),
+       ])
+         .then(([blueSquad, redSquad]) => {
+@@ -215,5 +215,5 @@ export const PlayerCareerPreMatch: React.FC<PlayerCareerPreMatchProps> = ({
+             }
+             const overrides = save.worldNews?.squadOverrides;
+-            if (overrides && Object.keys(overrides.playerClubOverrides).length > 0) {
++            if (overrides && (overrides.lifecycle || Object.keys(overrides.playerClubOverrides).length > 0)) {
+               for (const cid of [club.id, opponent.id]) {
+                 const worldSquad = getCareerWorldSquadForClub(cid, overrides);
+diff --git a/src/components/menu/PlayerCareerWorldNewsView.tsx b/src/components/menu/PlayerCareerWorldNewsView.tsx
+index 66dc3ed..dbad462 100644
+--- a/src/components/menu/PlayerCareerWorldNewsView.tsx
++++ b/src/components/menu/PlayerCareerWorldNewsView.tsx
+@@ -1,2 +1,4 @@
++import { statKeys } from '../../game/aiLifecycle';
++import { findOfflineClubById } from '../../data/football/offlineDb';
+ import React, { useMemo, useState } from 'react';
+ import {
+@@ -146,4 +148,9 @@ export const PlayerCareerWorldNewsView: React.FC<PlayerCareerWorldNewsViewProps>
+   };
+ 
++  const [archiveQuery, setArchiveQuery] = useState('');
++  const [archiveLimit, setArchiveLimit] = useState(20);
++  const archive = useMemo(() => Object.values(worldNews.squadOverrides.lifecycle?.retired ?? {})
++    .reverse().filter(r=>[r.name,r.club,r.season].join(' ').toLowerCase().includes(archiveQuery.trim().toLowerCase())),
++    [worldNews.squadOverrides.lifecycle,archiveQuery]);
+   const completedCups = useMemo(
+     () => worldNews.cups.filter((c) => c.completed),
+@@ -161,4 +168,21 @@ export const PlayerCareerWorldNewsView: React.FC<PlayerCareerWorldNewsViewProps>
+       className="overflow-hidden rounded-[22px] border border-white/18 bg-[#0b182e]/96 shadow-[0_18px_44px_rgba(4,12,28,0.68)]"
+     >
++      {worldNews.squadOverrides.lifecycle && <details className="p-4 text-sm text-white">
++        <summary className="cursor-pointer font-bold text-amber-300">Retirement archive ({archive.length})</summary>
++        <input aria-label="Search retirement archive" placeholder="Player, final club or season" className="my-2 w-full rounded bg-slate-800 p-2"
++          value={archiveQuery} onChange={e=>{setArchiveQuery(e.target.value);setArchiveLimit(20)}}/>
++        <div className="max-h-64 overflow-y-auto">
++          {archive.slice(0,archiveLimit).map(r=><details key={r.id} className="border-t border-white/10 py-2">
++            <summary>{r.name} retires at {r.age} · {r.club} · {r.season}</summary>
++            <p>{r.nationality} · {r.position} · {r.overall} OVR</p>
++            {r.history.clubs.map(([year,id],i)=><p key={i}>{year} · {findOfflineClubById(id)?.name ?? id}</p>)}
++            <p>{r.history.honours.join(' · ') || 'No recorded honours'}</p>
++            {r.history.lines.map(([year,id,comp,...stats],i)=><p key={i} className="mt-1 text-xs text-slate-300">
++              {year} · {id} · {comp} · {statKeys.map((k,j)=>k+' '+Number(stats[j].toFixed(2))).join(' · ')}
++            </p>)}
++          </details>)}
++          {archive.length>archiveLimit && <button onClick={()=>setArchiveLimit(n=>n+20)}>Show more</button>}
++        </div>
++      </details>}
+       {/* Masthead Header */}
+       <div className="border-b border-white/12 bg-[#0e203d] px-4 py-4 sm:px-6">
+diff --git a/src/data/football/squads/pyramidSquads.ts b/src/data/football/squads/pyramidSquads.ts
+index b3ce1bb..22d7e75 100644
+--- a/src/data/football/squads/pyramidSquads.ts
++++ b/src/data/football/squads/pyramidSquads.ts
+@@ -9,5 +9,5 @@ interface NamePool {
+ }
+ 
+-const COUNTRY_NAME_POOLS: Record<string, NamePool> = {
++export const COUNTRY_NAME_POOLS: Record<string, NamePool> = {
+   England: {
+     nationality: 'England',
+diff --git a/src/game/aiLifecycle.test.ts b/src/game/aiLifecycle.test.ts
+new file mode 100644
+index 0000000..faf9154
+--- /dev/null
++++ b/src/game/aiLifecycle.test.ts
+@@ -0,0 +1,252 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {
++  InMemoryDatabaseStorage,
++  setOfflineDatabaseStorage,
++  getOfflineClubs,
++  getOfflineSquadForClub,
++  findOfflineClubById,
++} from '../data/football/offlineDb';
++import { UEFA_ASSOCIATION_CLUBS } from '../data/football/uefaClubs';
++import {
++  createDefaultCareerDraft,
++  createAndSavePlayerCareer,
++  completeCareerSeasonAndStartNext,
++  loadPlayerCareerSave,
++  validateCareerDraft,
++  buildCreatedPlayerRecord,
++  persistPlayerCareerSave,
++} from './playerCareer';
++import {
++  careerRoster,
++  prepareLifecycle,
++  development,
++  retirementChance,
++  wonderChance,
++  nationalPool,
++} from './aiLifecycle';
++import { commitAiTransfer, retirementNews } from './worldFootballNews';
++import { serializeCareerSaveForStorage, deserializeCareerSaveFromStorage } from './playerCareerStorage';
++
++const draft = { ...createDefaultCareerDraft(), firstName: 'Maro', lastName: 'Vance' };
++const usage = { apps: 32, minutes: 2560, rating: 7.6, observed: true };
++test('13. Only integer ages 16–18 at creation, default 17', () => {
++  assert.equal(draft.age, 17);
++  for (const age of [15, 16, 16.5, 17, 18, 19, 39, NaN, Infinity]) {
++    const d = { ...draft, age };
++    if ([16, 17, 18].includes(age)) {
++      assert.deepEqual(validateCareerDraft(d), {});
++      assert.equal(buildCreatedPlayerRecord(d).age, age);
++    } else {
++      assert.ok(validateCareerDraft(d).age);
++      assert.throws(() => buildCreatedPlayerRecord(d));
++      assert.throws(() => createAndSavePlayerCareer(d, null));
++    }
++  }
++});
++test('2. Under 32 cannot retire', () => {
++  for (let a = 16; a < 32; a++) assert.equal(retirementChance(a, 51, { ...usage, minutes: 0 }), 0);
++});
++test('3. Exceptional 41-year-olds can keep playing', () => {
++  const p = retirementChance(41, 91, usage);
++  assert.ok(p > 0 && p < 0.5 && p < retirementChance(41, 70, usage));
++});
++test('11. Development varies, stalls, declines and respects potential', () => {
++  const series = (age: number) =>
++    Array.from({ length: 400 }, (_, i) => development([age, 66, 70], usage, 0.8, String(i))[1]);
++  const youth = series(18);
++  assert.ok(youth.includes(66) && youth.includes(70) && Math.max(...youth) <= 70);
++  assert.ok(series(37).some((x) => x < 66));
++  assert.ok(series(37).every((x) => x <= 66));
++});
++
++test('Integrated offline world', async (t) => {
++  setOfflineDatabaseStorage(new InMemoryDatabaseStorage());
++  let data = '';
++  const storage = {
++    getItem: () => data,
++    setItem: (_k: string, v: string) => {
++      data = v;
++    },
++    removeItem: () => {
++      data = '';
++    },
++  };
++  const initial = createAndSavePlayerCareer(draft, storage, 1760000000000, {
++    clubId: 'arsenal',
++    leagueId: 'premier-league',
++    expectedSquadRole: 'Rotation Player',
++  });
++  initial.player.age = 43;
++  persistPlayerCareerSave(initial, storage);
++  const legacy = loadPlayerCareerSave(storage)!;
++  await t.test('17. Legacy career with adult user and no lifecycle is valid', () => {
++    assert.equal(legacy.player.age, 43);
++    assert.equal(legacy.worldNews!.squadOverrides.lifecycle, undefined);
++    assert.equal(legacy.careerId, initial.careerId);
++  });
++  await prepareLifecycle();
++  const clubs = [...getOfflineClubs(), ...UEFA_ASSOCIATION_CLUBS];
++  const before = clubs.flatMap((c) => getOfflineSquadForClub(c.id));
++  const original = new Map(before.map((p) => [p.id, p]));
++  const s = completeCareerSeasonAndStartNext(legacy, storage).save;
++  const state = s.worldNews!,
++    ov = state.squadOverrides,
++    w = ov.lifecycle!;
++  const active = clubs.flatMap((c) => careerRoster(c.id, ov));
++  const ids = new Set(active.map((p) => p.id));
++  const retired = Object.values(w.retired);
++  const youth = active.filter((p) => p.id.startsWith('y:'));
++  await t.test('1. AI retire after ageing', () => {
++    assert.ok(retired.length > 0);
++    for (const r of retired) {
++      assert.equal(r.age, original.get(r.id)!.age + 1);
++      assert.ok(r.age >= 32 && r.club && r.season === legacy.seasonLabel);
++    }
++    for (const p of before.filter((p) => p.age < 31)) assert.ok(ids.has(p.id));
++  });
++  await t.test('4. Club and national selection exclude retirees, base database unchanged', () => {
++    for (const r of retired) {
++      assert.ok(!ids.has(r.id) && !ov.playerClubOverrides[r.id]);
++      assert.ok(getOfflineSquadForClub(r.clubId).some((p) => p.id === r.id));
++      assert.ok(!nationalPool([original.get(r.id)!], r.nationality, ov).some((p) => p.id === r.id));
++    }
++  });
++  await t.test('5. History and season stats preserved', () => {
++    assert.ok(retired.every((r) => r.history.clubs.length > 0));
++    assert.ok(retired.some((r) => r.history.lines.some((line) => line[3] > 0)));
++    assert.ok(Object.values(w.history).some((h) => h.honours.length > 0));
++  });
++  await t.test('6. Retirement wire is unique on repeat', () => {
++    const news = retirementNews(state, s.clubId);
++    const keys = news.articles
++      .filter((a) => a.storyKey.startsWith('retirement:'))
++      .map((a) => a.storyKey);
++    assert.ok(keys.length > 0);
++    assert.equal(keys.length, new Set(keys).size);
++    assert.equal(news.articles.length, state.articles.length);
++  });
++  await t.test('7. Fictional intakes with identity, attributes and zero stats', () => {
++    const names = new Set(before.map((p) => p.fullName.toLowerCase()));
++    assert.ok(youth.length > 0);
++    for (const p of youth) {
++      assert.ok(!names.has(p.fullName.toLowerCase()));
++      names.add(p.fullName.toLowerCase());
++      assert.ok(
++        p.heightCm &&
++          p.preferredFoot &&
++          p.nationality &&
++          p.detailedAttributes &&
++          p.age >= 16 &&
++          p.age <= 18,
++      );
++      assert.equal(w.history[p.id].lines.length, 0);
++    }
++  });
++  await t.test('8. No duplicate IDs or overwritten originals', () => {
++    assert.equal(active.length, ids.size);
++    assert.ok(youth.every((p) => !original.has(p.id)));
++  });
++  await t.test('9. Ratings and ceilings in range', () => {
++    for (const p of youth)
++      assert.ok(
++        p.potential! >= p.overall &&
++          ((p.overall >= 48 && p.overall <= 68 && p.potential! >= 65 && p.potential! <= 85) ||
++            (p.overall >= 74 && p.overall <= 82 && p.potential! >= 90 && p.potential! <= 96)),
++      );
++  });
++  await t.test('10. Wonderkids rare across a full intake', () => {
++    const n = youth.filter((p) => p.potential! >= 90).length;
++    console.log(
++      'Intake',
++      youth.length,
++      'wonderkids',
++      n,
++      'retired',
++      retired.length,
++      'save characters',
++      data.length,
++    );
++    assert.ok(n > 0 && n / youth.length < 0.025);
++    assert.equal(wonderChance(0.5), 0.008);
++    assert.ok(wonderChance(0) > 0 && wonderChance(1) > wonderChance(0));
++  });
++  await t.test('12. User at 43 remains controlled and active', () => {
++    assert.equal(s.player.id, legacy.player.id);
++    assert.equal(s.player.age, 44);
++    assert.ok(!w.retired[s.player.id] && !w.growth[s.player.id]);
++  });
++  await t.test('14. Actual AI transfer, salary, club move and stale target rejection', () => {
++    const p = youth.find(
++      (p) =>
++        p.primaryPosition !== 'GK' &&
++        findOfflineClubById(p.clubId)?.leagueId === 'premier-league' &&
++        careerRoster(p.clubId, ov).length > 16,
++    )!;
++    assert.ok(p);
++    const from = findOfflineClubById(p.clubId)!;
++    const to = clubs.find(
++      (c) => c.id !== from.id && c.leagueId === 'premier-league' && careerRoster(c.id, ov).length < 30,
++    )!;
++    const transfer = (playerId: string) =>
++      commitAiTransfer({
++        state,
++        weekNumber: 1,
++        dayIndex: 1,
++        seasonLabel: s.seasonLabel,
++        userClubId: s.clubId,
++        userPosition: 'ST',
++        rumour: {
++          id: 'test',
++          playerId,
++          playerName: p.fullName,
++          position: p.primaryPosition,
++          overall: p.overall,
++          age: p.age,
++          fromClubId: from.id,
++          fromClubName: from.name,
++          toClubId: to.id,
++          toClubName: to.name,
++          toLeagueId: to.leagueId,
++          stage: 'Medical Completed',
++          dealKind: 'permanent',
++          estimatedFeeEur: 2000000,
++          estimatedWeeklySalaryEur: 7000,
++          createdWeek: 1,
++          createdDay: 0,
++          lastUpdatedWeek: 1,
++          lastUpdatedDay: 1,
++          willCompleteInWindow: true,
++          rationale: 'Prospect',
++        },
++      });
++    const result = transfer(p.id);
++    assert.equal(result.completedDeal?.weeklySalaryEur, 7000);
++    assert.equal(transfer(retired[0].id).completedDeal, null);
++    assert.ok(!careerRoster(from.id, result.state.squadOverrides).some((a) => a.id === p.id));
++    assert.ok(
++      careerRoster(to.id, result.state.squadOverrides).some((a) => a.id === p.id && a.clubId === to.id),
++    );
++  });
++  await t.test('15. Reload and compact tiers preserve lifecycle exactly', () => {
++    for (const level of [0, 1, 2] as const) {
++      const restored = deserializeCareerSaveFromStorage(
++        serializeCareerSaveForStorage(s, level),
++      ) as typeof s;
++      assert.deepEqual(restored.worldNews!.squadOverrides.lifecycle, w);
++    }
++    const saved = data;
++    for (let i = 0; i < 2; i++)
++      assert.deepEqual(loadPlayerCareerSave(storage)!.worldNews!.squadOverrides.lifecycle, w);
++    assert.equal(data, saved);
++  });
++  await t.test('16. Repeated rollover and stale save cannot age twice', () => {
++    const saved = data;
++    assert.throws(() => completeCareerSeasonAndStartNext(legacy, storage), /already/);
++    assert.throws(
++      () => completeCareerSeasonAndStartNext(loadPlayerCareerSave(storage)!, storage),
++      /already/,
++    );
++    assert.equal(data, saved);
++  });
++});
+diff --git a/src/game/aiLifecycle.ts b/src/game/aiLifecycle.ts
+new file mode 100644
+index 0000000..bd26416
+--- /dev/null
++++ b/src/game/aiLifecycle.ts
+@@ -0,0 +1,492 @@
++import type { ClubMeta, PlayerRecord, PositionCode } from '../data/football/types';
++import {
++  buildDetailedPlayerProfile,
++  deriveSummaryAttributes,
++  calculatePositionOverall,
++} from '../data/football/attributes';
++import {
++  getOfflineClubs,
++  getOfflineSquadForClub,
++  getOfflineLeagues,
++  loadLeagueSquadsFromLocalDb,
++} from '../data/football/offlineDb';
++import { UEFA_ASSOCIATION_CLUBS } from '../data/football/uefaClubs';
++import { COUNTRY_NAME_POOLS } from '../data/football/squads/pyramidSquads';
++import type { WorldFootballNewsState, WorldSquadOverrides } from './worldFootballNews';
++import type { CareerSeasonWorldState, SeasonPlayerStatRecord } from './playerCareerSeason';
++import type { SeasonAwardCeremoniesReport } from './playerCareerAwards';
++
++export const balance = {
++  retirement: [
++    [43, 0.9],
++    [41, 0.7],
++    [39, 0.45],
++    [37, 0.22],
++    [35, 0.08],
++    [32, 0.02],
++  ],
++  wonderkid: 0.008,
++  capacity: 30,
++  target: 20,
++  academy: {} as Record<string, number>,
++};
++type Growth = [age: number, overall: number, potential: number];
++type Prospect = Pick<
++  PlayerRecord,
++  | 'id'
++  | 'clubId'
++  | 'fullName'
++  | 'nationality'
++  | 'primaryPosition'
++  | 'shirtNumber'
++  | 'heightCm'
++  | 'preferredFoot'
++  | 'registrationSeason'
++  | 'skinTone'
++  | 'hairColor'
++>;
++export const statKeys = [
++  'appearances',
++  'minutesPlayed',
++  'goals',
++  'assists',
++  'cleanSheets',
++  'saves',
++  'starts',
++  'tacklesWon',
++  'interceptions',
++  'potmAwards',
++  'ratingSum',
++  'shotsOnTarget',
++  'keyPasses',
++  'subAppearances',
++] as const;
++type Line = [season: string, club: string, competition: string, ...numbers: number[]];
++type History = { clubs: [string, string][]; lines: Line[]; honours: string[] };
++export type Retired = {
++  id: string;
++  name: string;
++  age: number;
++  club: string;
++  clubId: string;
++  season: string;
++  overall: number;
++  position: PositionCode;
++  nationality: string;
++  history: History;
++};
++export interface Lifecycle {
++  version: 1;
++  completed: string;
++  entered: string;
++  growth: Record<string, Growth>;
++  academy: Record<string, Prospect[]>;
++  history: Record<string, History>;
++  retired: Record<string, Retired>;
++}
++const clamp = (n: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n));
++function hash(s: string) {
++  let h = 2166136261;
++  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
++  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
++  return (h ^ (h >>> 15)) >>> 0;
++}
++const roll = (s: string) => hash(s) / 4294967296;
++const quality = (c: ClubMeta) => clamp(balance.academy[c.id] ?? (c.ratings.overall - 52) / 38);
++export const wonderChance = (q: number) => balance.wonderkid * (0.6 + 0.8 * clamp(q));
++export async function prepareLifecycle() {
++  // Load in small batches so a cold start cannot silently skip a division.
++  const leagues = getOfflineLeagues();
++  for (let i = 0; i < leagues.length; i += 4)
++    await Promise.all(leagues.slice(i, i + 4).map((l) => loadLeagueSquadsFromLocalDb(l.id)));
++}
++// Bound cached profiles to a small set of recently used squads.
++const profiles = new Map<Growth, PlayerRecord>();
++function materialize(p: Prospect, g: Growth): PlayerRecord {
++  const cached = profiles.get(g);
++  if (cached?.id === p.id) return cached;
++  const [age, overall, potential] = g;
++  const record: PlayerRecord = {
++    ...p,
++    ...buildDetailedPlayerProfile(p.primaryPosition, overall, hash(p.id) % 100000, p.preferredFoot),
++    age,
++    overall,
++    potential,
++    secondaryPositions: [],
++    shortName: p.fullName.split(' ').at(-1)!,
++    verificationStatus: 'review_flagged',
++    verificationNote: 'Fictional academy graduate',
++  };
++  if (profiles.size >= 512) profiles.delete(profiles.keys().next().value!);
++  profiles.set(g, record);
++  return record;
++}
++function evolve(p: PlayerRecord, g?: Growth): PlayerRecord {
++  if (!g) return p;
++  const [age, overall, potential] = g;
++  const d = overall - p.overall;
++  const next = { ...p, age, overall, potential };
++  if (!d) return next;
++  if (!p.detailedAttributes)
++    return {
++      ...next,
++      ...buildDetailedPlayerProfile(
++        p.primaryPosition,
++        overall,
++        hash(p.id) % 100000,
++        p.preferredFoot,
++        p.secondaryPositions,
++      ),
++      overall,
++    };
++  const detail = { ...p.detailedAttributes };
++  for (const [k, v] of Object.entries(detail))
++    if (typeof v === 'number') Object.assign(detail, { [k]: clamp(v + d, 1, 99) });
++  next.detailedAttributes = detail;
++  next.attributes = deriveSummaryAttributes(detail);
++  next.secondaryRatings = Object.fromEntries(
++    p.secondaryPositions.map((pos) => [pos, calculatePositionOverall(pos, detail)]),
++  );
++  return next;
++}
++export function careerRoster(
++  club: string,
++  ov?: WorldSquadOverrides | null,
++  base = getOfflineSquadForClub(club),
++) {
++  if (!ov) return base;
++  const w = ov.lifecycle;
++  const result = new Map<string, PlayerRecord>();
++  function add(p: PlayerRecord) {
++    if (w?.retired[p.id] || (ov!.playerClubOverrides[p.id]?.toClubId ?? p.clubId) !== club) return;
++    result.set(p.id, evolve({ ...p, clubId: club }, w?.growth[p.id]));
++  }
++  for (const a of Object.values(ov.playerClubOverrides)) {
++    const p = ov.movedPlayersById[a.playerId];
++    if (a.toClubId === club && p) add(p);
++  }
++  for (const p of base) if (!result.has(p.id)) add(p);
++  if (w)
++    for (const p of w.academy[club] ?? []) if (!result.has(p.id)) add(materialize(p, w.growth[p.id]));
++  return [...result.values()];
++}
++const nationals = new WeakMap<Lifecycle, Map<string, Prospect[]>>();
++export function nationalPool(pool: PlayerRecord[], nation: string, ov?: WorldSquadOverrides) {
++  const w = ov?.lifecycle;
++  if (!w) return pool;
++  let index = nationals.get(w);
++  if (!index) {
++    index = new Map();
++    for (const group of Object.values(w.academy))
++      for (const p of group) {
++        if (!index.has(p.nationality)) index.set(p.nationality, []);
++        index.get(p.nationality)!.push(p);
++      }
++    nationals.set(w, index);
++  }
++  return [...pool, ...(index.get(nation) ?? []).map((p) => materialize(p, w.growth[p.id]))]
++    .filter((p) => !w.retired[p.id])
++    .map((p) =>
++      evolve({ ...p, clubId: ov.playerClubOverrides[p.id]?.toClubId ?? p.clubId }, w.growth[p.id]),
++    );
++}
++type Usage = { apps: number; minutes: number; rating: number; observed: boolean };
++export function retirementChance(age: number, overall: number, u: Usage) {
++  const base = balance.retirement.find(([min]) => age >= min)?.[1] ?? 0;
++  const usage = !u.observed ? 1 : u.apps < 6 || u.minutes < 400 ? 1.22 : u.minutes > 2000 ? 0.82 : 1;
++  return clamp(
++    base *
++      usage *
++      (overall >= 86 ? 0.55 : overall >= 80 ? 0.85 : 1) *
++      (u.rating >= 7.4 ? 0.85 : u.rating > 0 && u.rating < 6 ? 1.1 : 1),
++    0,
++    0.98,
++  );
++}
++export function development(g: Growth, u: Usage, q: number, key: string): Growth {
++  const [age, ovr, pot] = g;
++  const training = roll(key + 'training') * 0.7 + q * 0.3;
++  const usage = u.observed ? clamp(u.minutes / 2700) * 0.6 + clamp(u.apps / 30) * 0.4 : 0.45;
++  const form = u.rating ? clamp((u.rating - 6) / 2) : 0.45;
++  const score = training * 0.4 + usage * 0.4 + form * 0.2;
++  let change = 0;
++  if (age >= 31) {
++    if (roll(key + 'decline') < clamp(0.28 + (age - 31) * 0.095 - score * 0.25, 0, 0.96))
++      change = -(1 + Math.floor(roll(key + 'loss') * (age >= 35 ? 4 : 2)));
++  } else if (ovr < pot && roll(key + 'grow') < score + 0.2 - (age > 24 ? (age - 24) * 0.085 : 0)) {
++    change = Math.min(
++      pot - ovr,
++      1 + Math.floor(roll(key + 'gain') * (age <= 21 ? 7 : age < 26 ? 4 : 2) * (0.45 + score)),
++    );
++  } else if (score < 0.38 && roll(key + 'stall') < 0.3) change = -1;
++  return [age, clamp(ovr + change, 30, 99), pot];
++}
++function graduate(
++  c: ClubMeta,
++  pos: PositionCode,
++  shirt: number,
++  id: string,
++  key: string,
++  season: string,
++  names: Set<string>,
++): [Prospect, Growth] {
++  const q = quality(c);
++  const rare = roll(key + 'rare') < wonderChance(q);
++  const ovr = rare
++    ? 74 + (hash(key + 'o') % 9)
++    : 48 + Math.round(20 * (roll(key + 'o') * 0.78 + q * 0.22));
++  const pot = rare
++    ? 90 + (hash(key + 'p') % 7)
++    : Math.max(ovr + 2, 65 + Math.round(20 * (roll(key + 'p') * 0.75 + q * 0.25)));
++  const pools = Object.values(COUNTRY_NAME_POOLS);
++  const local = COUNTRY_NAME_POOLS[c.country === 'Turkey' ? 'Türkiye' : c.country];
++  const pool = local && roll(key + 'local') < 0.78 ? local : pools[hash(key + 'nation') % pools.length];
++  const pick = (a: readonly string[], salt: string) => a[hash(key + salt) % a.length];
++  let fullName = '';
++  for (let i = 0; ; i++) {
++    const parts = [pick(pool.firstNames, 'first' + i)];
++    for (let j = 0; j < Math.floor(i / 12); j++) parts.push(pick(pool.firstNames, 'middle' + j + i));
++    fullName = [...parts, pick(pool.lastNames, 'last' + i)].join(' ');
++    if (!names.has(fullName.toLowerCase())) break;
++  }
++  names.add(fullName.toLowerCase());
++  return [
++    {
++      id,
++      clubId: c.id,
++      fullName,
++      nationality: pool.nationality,
++      primaryPosition: pos,
++      shirtNumber: shirt,
++      heightCm: (pos === 'GK' ? 184 : pos === 'CB' ? 180 : 166) + (hash(key + 'h') % 16),
++      preferredFoot: roll(key + 'foot') < 0.24 ? 'Left' : 'Right',
++      registrationSeason: season,
++      hairColor: '#30221c',
++      skinTone: pick(['#835038', '#b67851', '#e2ac80', '#623e30'], 'tone'),
++    },
++    [16 + (hash(key + 'age') % 3), ovr, pot],
++  ];
++}
++
++type Input = {
++  career: string;
++  user: PlayerRecord;
++  season: string;
++  next: string;
++  overrides: WorldSquadOverrides;
++  world: CareerSeasonWorldState;
++  awards: SeasonAwardCeremoniesReport;
++  news?: WorldFootballNewsState;
++  titles: [string, string][];
++  clubs?: readonly ClubMeta[];
++};
++export function advanceLifecycle({
++  career,
++  user,
++  season,
++  next,
++  overrides: ov,
++  world,
++  awards,
++  news,
++  titles: domestic,
++  clubs,
++}: Input) {
++  const titles = [...domestic];
++  const old = ov.lifecycle;
++  if (old?.completed === season || (old && old.entered !== season)) return ov;
++  const w: Lifecycle = {
++    version: 1,
++    completed: season,
++    entered: next,
++    growth: { ...old?.growth },
++    academy: { ...old?.academy },
++    history: { ...old?.history },
++    retired: { ...old?.retired },
++  };
++  const result: WorldSquadOverrides = {
++    lifecycle: w,
++    movedPlayersById: { ...ov.movedPlayersById },
++    playerClubOverrides: { ...ov.playerClubOverrides },
++  };
++  const names = new Set([user.fullName.toLowerCase()]);
++  const taken = new Set([user.id, ...Object.keys(w.growth), ...Object.keys(w.retired)]);
++  for (const p of Object.values(w.retired)) names.add(p.name.toLowerCase());
++  const lines = new Map<string, Line[]>();
++  const observed = new Set<string>();
++  function record(comp: string, stats: Record<string, Partial<SeasonPlayerStatRecord>>) {
++    for (const [id, s] of Object.entries(stats)) {
++      if (!s.clubId) continue;
++      observed.add(s.clubId);
++      const rows = lines.get(id) ?? [];
++      rows.push([season, s.clubId, comp, ...statKeys.map((k) => s[k] ?? 0)]);
++      lines.set(id, rows);
++    }
++  }
++  for (const l of Object.values(world.leagues)) if (l) record(l.leagueId, l.playerStats);
++  for (const c of Object.values(world.uefaWorld?.competitions ?? {})) {
++    record(c.competitionId, c.playerStats);
++    if (c.championClubId) titles.push([c.championClubId, c.competitionId]);
++  }
++  const prizes = new Map<string, string[]>();
++  for (const award of news?.seasonAwards ?? [])
++    if (award.winnerId && (award.seasonLabel === season || !old))
++      prizes.set(award.winnerId, [
++        ...(prizes.get(award.winnerId) ?? []),
++        award.seasonLabel + ' ' + award.awardName,
++      ]);
++  for (const ceremony of awards.ceremonies)
++    for (const cat of ceremony.categories) {
++      const id = cat.winner.playerId;
++      prizes.set(id, [
++        ...(prizes.get(id) ?? []),
++        season + ' ' + ceremony.ceremonyName + ' ' + cat.categoryName,
++      ]);
++    }
++  const all = clubs ?? [...getOfflineClubs(), ...UEFA_ASSOCIATION_CLUBS];
++  const unique = new Map(all.map((c) => [c.id, c]));
++  const legacyMoves = new Map<string, [string, string][]>();
++  if (!old)
++    for (const deal of [...(news?.completedTransfers ?? [])].reverse()) {
++      const moves = legacyMoves.get(deal.playerId) ?? [];
++      if (deal.fromClubId) moves.push([deal.seasonLabel, deal.fromClubId]);
++      moves.push([deal.seasonLabel, deal.toClubId]);
++      legacyMoves.set(deal.playerId, moves);
++    }
++  const seen = new Set([user.id]);
++  const pending = new Map<string, { g: Growth; u: Usage; key: string }>();
++  const lost = new Map<string, PositionCode[]>();
++  for (const c of unique.values()) {
++    for (const p of careerRoster(c.id, ov)) {
++      names.add(p.fullName.toLowerCase());
++      taken.add(p.id);
++      if (seen.has(p.id)) continue;
++      seen.add(p.id);
++      const key = career + ':' + season + ':' + p.id;
++      const age = p.age + 1;
++      const rows = lines.get(p.id) ?? [];
++      const sum = (i: number) => rows.reduce((s, row) => s + Number(row[i + 3]), 0);
++      const apps = sum(0);
++      const u = {
++        apps,
++        minutes: sum(1),
++        rating: apps ? sum(10) / apps : 0,
++        observed: observed.has(c.id),
++      };
++      const prev = w.history[p.id] ?? { clubs: [], lines: [], honours: [] };
++      const history: History = {
++        clubs: [...prev.clubs],
++        lines: [...prev.lines, ...rows],
++        honours: [...prev.honours],
++      };
++      const journal = ov.aiJournal?.[p.id];
++      const moves = journal?.clubs.length ? journal.clubs : rows.map((r) => r[1]);
++      for (const [year, id] of legacyMoves.get(p.id) ?? [])
++        if (history.clubs.at(-1)?.[1] !== id) history.clubs.push([year, id]);
++      for (const id of [...moves, c.id])
++        if (history.clubs.at(-1)?.[1] !== id) history.clubs.push([season, id]);
++      for (const [id, title] of titles) if (id === c.id) history.honours.push(season + ' ' + title);
++      for (const prize of [
++        ...(prizes.get(p.id) ?? []),
++        ...(journal?.awards ?? []).map((x) => season + ' ' + x),
++      ])
++        if (!history.honours.includes(prize)) history.honours.push(prize);
++      if (roll(key + 'retire') < retirementChance(age, p.overall, u)) {
++        w.retired[p.id] = {
++          id: p.id,
++          name: p.fullName,
++          age,
++          club: c.name,
++          clubId: c.id,
++          season,
++          overall: p.overall,
++          position: p.primaryPosition,
++          nationality: p.nationality,
++          history,
++        };
++        delete w.growth[p.id];
++        delete w.history[p.id];
++        delete result.movedPlayersById[p.id];
++        delete result.playerClubOverrides[p.id];
++        lost.set(c.id, [...(lost.get(c.id) ?? []), p.primaryPosition]);
++      } else {
++        w.history[p.id] = history;
++        const pot = p.potential ?? Math.min(96, p.overall + Math.max(0, 26 - p.age));
++        pending.set(p.id, { g: [age, p.overall, Math.max(p.overall, pot)], u, key });
++      }
++    }
++  }
++  for (const [id, group] of Object.entries(w.academy))
++    w.academy[id] = group.filter((p) => !w.retired[p.id]);
++  // Return loans before measuring depth. Restore a previously transferred player's parent.
++  for (const [id, a] of Object.entries(result.playerClubOverrides))
++    if (a.isLoan) {
++      if (w.history[id]) w.history[id].clubs.push([next, a.fromClubId]);
++      result.playerClubOverrides[id] = { ...a, toClubId: a.fromClubId, isLoan: false, feeEur: 0 };
++      const p = result.movedPlayersById[id];
++      if (p) result.movedPlayersById[id] = { ...p, clubId: a.fromClubId };
++    }
++  const needs: PositionCode[] = [
++    'GK',
++    'CB',
++    'CM',
++    'ST',
++    'LB',
++    'RB',
++    'RW',
++    'LW',
++    'CDM',
++    'CAM',
++    'CB',
++    'GK',
++    'CM',
++    'ST',
++    'CB',
++    'CM',
++    'LB',
++    'RB',
++    'LW',
++    'RW',
++  ];
++  for (const c of unique.values()) {
++    const squad = careerRoster(c.id, result).filter((p) => p.id !== user.id);
++    const gaps = lost.get(c.id) ?? [];
++    if (!squad.length && !gaps.length) continue;
++    const q = quality(c);
++    const size = squad.length + Number(user.clubId === c.id);
++    const young = squad.filter((p) => (pending.get(p.id)?.g[0] ?? p.age) <= 20).length;
++    const extra = young < 3 && size < 23 && roll(career + season + c.id) < 0.12 + 0.25 * q ? 1 : 0;
++    const count = Math.min(
++      balance.capacity - size,
++      Math.max(gaps.length, Math.min(2, balance.target - size), extra),
++    );
++    const shirts = new Set(squad.map((p) => p.shirtNumber));
++    if (user.clubId === c.id) shirts.add(user.shirtNumber);
++    const slots = squad.map((p) => p.primaryPosition);
++    for (let i = 0; i < count; i++) {
++      const pos =
++        gaps[i] ??
++        needs.find(
++          (v, j) =>
++            slots.filter((x) => x === v).length < needs.slice(0, j + 1).filter((x) => x === v).length,
++        ) ??
++        'CM';
++      slots.push(pos);
++      let shirt = 1;
++      while (shirts.has(shirt)) shirt++;
++      shirts.add(shirt);
++      let id = 'y:' + next + ':' + c.id + ':' + i;
++      while (taken.has(id)) id += 'x';
++      taken.add(id);
++      const [p, g] = graduate(c, pos, shirt, id, career + id, next, names);
++      (w.academy[c.id] ??= []).push(p);
++      w.growth[id] = g;
++      w.history[id] = { clubs: [[next, c.id]], lines: [], honours: [] };
++    }
++    for (const p of squad) {
++      const item = pending.get(p.id);
++      if (item) w.growth[p.id] = development(item.g, item.u, q, item.key);
++    }
++  }
++  return result;
++}
+diff --git a/src/game/careerDifficultyAndInternational.test.ts b/src/game/careerDifficultyAndInternational.test.ts
+index 8284830..1ffb440 100644
+--- a/src/game/careerDifficultyAndInternational.test.ts
++++ b/src/game/careerDifficultyAndInternational.test.ts
+@@ -52,5 +52,5 @@ function makeDraft(overrides: Partial<PlayerCareerDraft> = {}): PlayerCareerDraf
+     lastName: 'Mensah',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     preferredFoot: 'Right',
+     heightCm: 181,
+diff --git a/src/game/careerOverhaul2027.test.ts b/src/game/careerOverhaul2027.test.ts
+index 3e1079f..6ca1d38 100644
+--- a/src/game/careerOverhaul2027.test.ts
++++ b/src/game/careerOverhaul2027.test.ts
+@@ -75,5 +75,5 @@ function makeCareer(overrides?: Partial<{
+     lastName: 'Mercer',
+     nationality: overrides?.nationality ?? 'England',
+-    age: overrides?.age ?? 20,
++    age: overrides?.age ?? 18,
+     primaryPosition: overrides?.pos ?? ('CM' as CareerPositionCode),
+     archetype: getDefaultArchetypeForPosition(overrides?.pos ?? 'CM'),
+@@ -316,5 +316,5 @@ test('Overhaul Pillar 7 — 5 distinct End-of-Season Award Ceremonies, Season 1
+     nationality: 'England',
+     pos: 'ST',
+-    age: 20,
++    age: 18,
+     overall: 75,
+   });
+diff --git a/src/game/difficultyRebalance.test.ts b/src/game/difficultyRebalance.test.ts
+index b22cd47..bb90137 100644
+--- a/src/game/difficultyRebalance.test.ts
++++ b/src/game/difficultyRebalance.test.ts
+@@ -134,5 +134,5 @@ test('2. Starting Player Overall & Positionally Nuanced Attributes across 4 diff
+     firstName: 'Lucas',
+     lastName: 'Vega',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'ST' as const,
+     archetype: 'finisher' as const,
+@@ -867,5 +867,5 @@ test('10. Multi-Season Comparative Career Simulation across Easy, Normal, Hard &
+     lastName: 'Silva',
+     nationality: 'Spain',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'CAM' as const,
+     archetype: 'playmaker' as const,
+diff --git a/src/game/footballPyramid.test.ts b/src/game/footballPyramid.test.ts
+index 03161cc..a0722eb 100644
+--- a/src/game/footballPyramid.test.ts
++++ b/src/game/footballPyramid.test.ts
+@@ -464,5 +464,5 @@ test('Career Mode integration, permanent club/squad preservation, World News, Sa
+     lastName: 'Reid',
+     nationality: 'England',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'ST',
+     secondaryPosition: 'RW',
+diff --git a/src/game/footballPyramid.ts b/src/game/footballPyramid.ts
+index 4f82039..cb3c8bb 100644
+--- a/src/game/footballPyramid.ts
++++ b/src/game/footballPyramid.ts
+@@ -2758,4 +2758,5 @@ export function resolveEndOfSeasonPyramid(
+     userClubId?: string | null;
+     nextSeasonLabel?: string;
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+     forceResolve?: boolean;
+   }
+@@ -2800,4 +2801,5 @@ export function resolveEndOfSeasonPyramid(
+     if (state.currentRound < state.totalRounds || state.fixtures.some((f) => f.status !== 'completed')) {
+       state = simulateLeagueThroughRound(state, state.totalRounds, {
++        worldSquadOverrides: options?.squadOverrides,
+         lightweight: league.tier > 1 && league.id !== world.primaryLeagueId,
+       });
+diff --git a/src/game/injuryFitnessSubstitution.test.ts b/src/game/injuryFitnessSubstitution.test.ts
+index 4f2fbf3..1b98e56 100644
+--- a/src/game/injuryFitnessSubstitution.test.ts
++++ b/src/game/injuryFitnessSubstitution.test.ts
+@@ -110,5 +110,5 @@ function createTestCareerSave() {
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST',
+     secondaryPosition: 'RW',
+diff --git a/src/game/playerCareer.test.ts b/src/game/playerCareer.test.ts
+index da458aa..975ec1e 100644
+--- a/src/game/playerCareer.test.ts
++++ b/src/game/playerCareer.test.ts
+@@ -108,5 +108,5 @@ test('validateCareerDraft rejects empty identity fields and invalid position/arc
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'CAM' as const,
+     secondaryPosition: 'RW' as const,
+@@ -296,5 +296,5 @@ test('created player is saved offline as a real PlayerRecord entity with a uniqu
+     lastName: 'Silva',
+     nationality: 'Portugal',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'RW' as const,
+     secondaryPosition: 'CAM' as const,
+@@ -363,5 +363,5 @@ test('buildCreatedPlayerRecord & formatHeightImperial handle goalkeeper speciali
+     lastName: 'Kovac',
+     nationality: 'Croatia',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'GK' as const,
+     secondaryPosition: 'CB' as const, // should be stripped cleanly for GK
+diff --git a/src/game/playerCareer.ts b/src/game/playerCareer.ts
+index 75cbf1f..2648607 100644
+--- a/src/game/playerCareer.ts
++++ b/src/game/playerCareer.ts
+@@ -1,2 +1,4 @@
++import { advanceLifecycle } from './aiLifecycle';
++import { retirementNews } from './worldFootballNews';
+ import {
+   calculateGoalkeeperDetailedOverall,
+@@ -589,5 +591,5 @@ export const CAREER_HAIR_COLORS: readonly { label: string; hex: string }[] = [
+ 
+ export const CAREER_MIN_AGE = 16;
+-export const CAREER_MAX_AGE = 30;
++export const CAREER_MAX_AGE = 18;
+ export const CAREER_MIN_HEIGHT_CM = 160;
+ export const CAREER_MAX_HEIGHT_CM = 205;
+@@ -779,5 +781,5 @@ export function createDefaultCareerDraft(): PlayerCareerDraft {
+     lastName: '',
+     nationality: 'England',
+-    age: 18,
++    age: 17,
+     primaryPosition: 'ST',
+     secondaryPosition: null,
+@@ -818,5 +820,5 @@ export function validateCareerDraft(draft: PlayerCareerDraft): PlayerCareerValid
+   }
+ 
+-  if (!Number.isFinite(draft.age) || draft.age < CAREER_MIN_AGE || draft.age > CAREER_MAX_AGE) {
++  if (!Number.isInteger(draft.age) || draft.age < CAREER_MIN_AGE || draft.age > CAREER_MAX_AGE) {
+     errors.age = `Age must be between ${CAREER_MIN_AGE} and ${CAREER_MAX_AGE}.`;
+   }
+@@ -1350,5 +1352,7 @@ export function buildCreatedPlayerRecord(
+ 
+   const diffCfg = getCareerDifficultyConfig(options?.difficulty);
+-  const clampedAge = Math.max(CAREER_MIN_AGE, Math.min(CAREER_MAX_AGE, Math.round(draft.age)));
++  if (!Number.isInteger(draft.age) || draft.age < CAREER_MIN_AGE || draft.age > CAREER_MAX_AGE)
++    throw new RangeError('Choose age 16, 17 or 18.');
++  const clampedAge = draft.age;
+   const rawPotential = calculateInitialDevelopmentPotential({
+     age: clampedAge,
+@@ -1673,4 +1677,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+   ) {
+     normalizedRenewalOffer = generateContractRenewalOffer({
++      squadOverrides: raw.worldNews?.squadOverrides,
+       player: normalizedPlayer,
+       development: normalizedDevelopment,
+@@ -1708,4 +1713,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+   if (!Array.isArray(raw.transferOffers) && normalizedContract && resolvedClub) {
+     normalizedTransferOffers = generateRealisticTransferOffers({
++      squadOverrides: raw.worldNews?.squadOverrides,
+       player: normalizedPlayer,
+       development: normalizedDevelopment,
+@@ -1722,4 +1728,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+   } else if (!Array.isArray(raw.transferOffers) && !resolvedClub) {
+     normalizedTransferOffers = generateFreeAgentOffers({
++      squadOverrides: raw.worldNews?.squadOverrides,
+       player: normalizedPlayer,
+       development: normalizedDevelopment,
+@@ -1772,4 +1779,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+ 
+   const normalizedLife = normalizePlayerLifeState(raw.life, {
++    squadOverrides: raw.worldNews?.squadOverrides,
+     careerId: raw.careerId || 'career-default',
+     player: normalizedPlayer,
+@@ -1797,4 +1805,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+           });
+     const refreshedEval = evaluateInternationalCallUp({
++      squadOverrides: raw.worldNews?.squadOverrides,
+       player: normalizedPlayer,
+       development: normalizedDevelopment,
+@@ -1814,4 +1823,5 @@ export function normalizeCareerSave(raw: PlayerCareerSave): PlayerCareerSave {
+         ? existingCallUp
+         : buildInternationalCallUpOffer({
++          squadOverrides: raw.worldNews?.squadOverrides,
+             player: normalizedPlayer,
+             evaluation: refreshedEval,
+@@ -2067,5 +2077,8 @@ export function persistPlayerCareerSave(
+   applyOfflinePyramidAssignments(normalized.seasonWorld?.clubLeagueAssignments ?? null);
+   if (storage) {
+-    writeCareerSaveToStorage(storage, PLAYER_CAREER_STORAGE_KEY, normalized);
++    if (!writeCareerSaveToStorage(storage, PLAYER_CAREER_STORAGE_KEY, normalized) &&
++        normalized.worldNews?.squadOverrides.lifecycle) {
++      throw new Error('Career save failed. Free storage space and retry. The previous save was kept.');
++    }
+   }
+   void upsertOfflineCustomPlayer(normalized.player);
+@@ -2752,4 +2765,5 @@ export function applyCareerMatchResultToSave(
+       ) {
+         nextRenewalOffer = generateContractRenewalOffer({
++          squadOverrides: normalized.worldNews?.squadOverrides,
+           player: postMatch.player,
+           development: postMatch.development,
+@@ -2780,4 +2794,5 @@ export function applyCareerMatchResultToSave(
+       .map(([cid]) => cid);
+     const candidates = generateRealisticTransferOffers({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: finalPlayer,
+       development: postMatch.development,
+@@ -2810,4 +2825,5 @@ export function applyCareerMatchResultToSave(
+   } else if (becameFreeAgentOnExpiry || nextEconomy.isFreeAgent) {
+     const faCandidates = generateFreeAgentOffers({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: finalPlayer,
+       development: postMatch.development,
+@@ -2838,4 +2854,5 @@ export function applyCareerMatchResultToSave(
+     if (currentClubObj) {
+       const loanOffer = generateLoanTransferOffer({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+         player: finalPlayer,
+         currentClub: currentClubObj,
+@@ -2856,4 +2873,5 @@ export function applyCareerMatchResultToSave(
+   let nextInternational: PlayerInternationalCareerState = prevIntl;
+   const refreshedIntlEval = evaluateInternationalCallUp({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: postMatch.player,
+     development: postMatch.development,
+@@ -3035,4 +3053,5 @@ export function applyCareerMatchResultToSave(
+       currentEvaluation: refreshedIntlEval,
+       activeCallUp: buildInternationalCallUpOffer({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+         player: postMatch.player,
+         evaluation: refreshedIntlEval,
+@@ -3076,4 +3095,5 @@ export function applyCareerMatchResultToSave(
+         ? existingCallUp
+         : buildInternationalCallUpOffer({
++          squadOverrides: normalized.worldNews?.squadOverrides,
+             player: postMatch.player,
+             evaluation: refreshedIntlEval,
+@@ -3425,4 +3445,5 @@ export function applyCareerMatchResultToSave(
+   const matchAbsoluteDay = Math.max(1, (matchWeekNum - 1) * 7 + matchDayIdx + 1);
+   let nextLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: finalPlayer,
+@@ -3466,4 +3487,5 @@ export function applyCareerMatchResultToSave(
+   // Re-evaluate international call-up standing with post-match reputation & popularity updates
+   const postRepIntlEval = evaluateInternationalCallUp({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: finalPlayer,
+     development: postMatch.development,
+@@ -3493,4 +3515,5 @@ export function applyCareerMatchResultToSave(
+       ? nextInternational.activeCallUp
+       : buildInternationalCallUpOffer({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+           player: finalPlayer,
+           evaluation: postRepIntlEval,
+@@ -3620,4 +3643,5 @@ export function applyCareerMatchResultToSave(
+   const reactiveMatchEvents = generateReactiveCareerEvent(
+     buildCareerEventContext({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       careerId: normalized.careerId,
+       player: finalPlayer,
+@@ -3909,4 +3933,5 @@ export function applyCareerTrainingSessionToSave(
+     ovrIncreased && normalized.contract
+       ? generateContractRenewalOffer({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+           player: outcome.player,
+           development: outcome.development,
+@@ -3920,4 +3945,5 @@ export function applyCareerTrainingSessionToSave(
+     ovrIncreased && normalized.contract
+       ? generateRealisticTransferOffers({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+           player: outcome.player,
+           development: outcome.development,
+@@ -3933,4 +3959,5 @@ export function applyCareerTrainingSessionToSave(
+   if (nextInternational) {
+     const refreshedEval = evaluateInternationalCallUp({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: outcome.player,
+       development: outcome.development,
+@@ -3950,4 +3977,5 @@ export function applyCareerTrainingSessionToSave(
+         ? nextInternational.activeCallUp
+         : buildInternationalCallUpOffer({
++          squadOverrides: normalized.worldNews?.squadOverrides,
+             player: outcome.player,
+             evaluation: refreshedEval,
+@@ -4069,4 +4097,5 @@ export function applyCareerTrainingSessionToSave(
+   const reactiveTrainEvt = generateReactiveCareerEvent(
+     buildCareerEventContext({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       careerId: normalized.careerId,
+       player: outcome.player,
+@@ -4089,4 +4118,5 @@ export function applyCareerTrainingSessionToSave(
+ 
+   let nextLifeAfterTrain = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: outcome.player,
+@@ -4217,4 +4247,5 @@ export function requestCareerContractRenewalOffer(
+   const weekNum = normalized.calendar?.currentWeekNumber ?? 1;
+   const offer = generateContractRenewalOffer({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: normalized.player,
+     development: normalized.development,
+@@ -4561,4 +4592,5 @@ export function acceptCareerTransferOffer(
+   // 6. Reset fresh transfer interest relative to the new club
+   const nextTransferOffers = generateRealisticTransferOffers({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: transferredPlayer,
+     development: normalized.development,
+@@ -4633,4 +4665,5 @@ export function acceptCareerTransferOffer(
+   const previousLeagueObj = previousClubObj ? getOfflineLeagueById(previousClubObj.leagueId) : null;
+   let nextTransferLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: transferredPlayer,
+@@ -4666,4 +4699,5 @@ export function acceptCareerTransferOffer(
+   if (nextTransferIntl) {
+     const transferIntlEval = evaluateInternationalCallUp({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: transferredPlayer,
+       development: normalized.development,
+@@ -4693,4 +4727,5 @@ export function acceptCareerTransferOffer(
+         ? nextTransferIntl.activeCallUp
+         : buildInternationalCallUpOffer({
++          squadOverrides: normalized.worldNews?.squadOverrides,
+             player: transferredPlayer,
+             evaluation: transferIntlEval,
+@@ -5196,4 +5231,5 @@ export function advanceCareerCalendarOneDay(
+ 
+     let nextLife = normalizePlayerLifeState(updatedSave.life, {
++      squadOverrides: updatedSave.worldNews?.squadOverrides,
+       careerId: updatedSave.careerId,
+       player: updatedSave.player,
+@@ -5293,4 +5329,5 @@ export function advanceCareerCalendarOneDay(
+           .map(([cid]) => cid);
+         const candidates = generateRealisticTransferOffers({
++          squadOverrides: updatedSave.worldNews?.squadOverrides,
+           player: updatedSave.player,
+           development: updatedSave.development,
+@@ -5325,4 +5362,5 @@ export function advanceCareerCalendarOneDay(
+         if (clubObj && (nextEconomy.managerTrust < 48 || updatedSave.player.age <= 22 || nextEconomy.isTransferListed)) {
+           const loan = generateLoanTransferOffer({
++            squadOverrides: updatedSave.worldNews?.squadOverrides,
+             player: updatedSave.player,
+             currentClub: clubObj,
+@@ -5341,4 +5379,5 @@ export function advanceCareerCalendarOneDay(
+         if (nextContract.matchesRemainingUntilExpiry <= 8 && !nextRenewal && nextEconomy.managerTrust >= 35) {
+           nextRenewal = generateContractRenewalOffer({
++            squadOverrides: updatedSave.worldNews?.squadOverrides,
+             player: updatedSave.player,
+             development: updatedSave.development,
+@@ -5353,4 +5392,5 @@ export function advanceCareerCalendarOneDay(
+       // Free Agent scouting offers based on reputation, OVR & recent form
+       const faCandidates = generateFreeAgentOffers({
++        squadOverrides: updatedSave.worldNews?.squadOverrides,
+         player: updatedSave.player,
+         development: updatedSave.development,
+@@ -5404,4 +5444,5 @@ export function advanceCareerCalendarOneDay(
+ 
+       const refreshedEval = evaluateInternationalCallUp({
++        squadOverrides: updatedSave.worldNews?.squadOverrides,
+         player: updatedSave.player,
+         development: updatedSave.development,
+@@ -5427,4 +5468,5 @@ export function advanceCareerCalendarOneDay(
+         ? nextIntl.activeCallUp
+         : buildInternationalCallUpOffer({
++          squadOverrides: updatedSave.worldNews?.squadOverrides,
+             player: updatedSave.player,
+             evaluation: refreshedEval,
+@@ -5495,4 +5537,5 @@ export function advanceCareerCalendarOneDay(
+         const preMatchOutcome = generateReactiveCareerEvent(
+           buildCareerEventContext({
++            squadOverrides: updatedSave.worldNews?.squadOverrides,
+             careerId: updatedSave.careerId,
+             player: updatedSave.player,
+@@ -5577,4 +5620,5 @@ export function advanceCareerCalendarOneDay(
+       const dailyEventsOutcome = generateDailyCareerEvents(
+         buildCareerEventContext({
++          squadOverrides: updatedSave.worldNews?.squadOverrides,
+           careerId: updatedSave.careerId,
+           player: updatedSave.player,
+@@ -5601,4 +5645,5 @@ export function advanceCareerCalendarOneDay(
+         const transferEvtOutcome = generateReactiveCareerEvent(
+           buildCareerEventContext({
++            squadOverrides: updatedSave.worldNews?.squadOverrides,
+             careerId: updatedSave.careerId,
+             player: updatedSave.player,
+@@ -5966,4 +6011,16 @@ export function completeCareerSeasonAndStartNext(
+ } {
+   const normalized = normalizeCareerSave(save);
++  const marker = normalized.worldNews?.squadOverrides.lifecycle;
++  if (marker && (marker.entered !== normalized.seasonLabel ||
++      (normalized.calendar?.currentWeekNumber === 1 && (normalized.calendar.activeDayIndex ?? 0) <= 1 &&
++       !normalized.legacy?.activeSeasonStats.appearances && !normalized.legacy?.activeSeasonStats.internationalCaps))) {
++    throw new Error('Season already advanced. Play or advance the calendar before completing another season.');
++  }
++  const stored = storage?.getItem(PLAYER_CAREER_STORAGE_KEY);
++  if (stored) {
++    const head = JSON.parse(stored);
++    if (head.careerId === normalized.careerId && head.seasonLabel > normalized.seasonLabel)
++      throw new Error('This season is already saved. Reload your career.');
++  }
+   const prevLegacy =
+     normalized.legacy ??
+@@ -6007,4 +6064,5 @@ export function completeCareerSeasonAndStartNext(
+   // 2. Resolve the entire global football pyramid (auto promotion, relegation & play-offs)
+   const pyramidResult = resolveEndOfSeasonPyramid(workingSeasonWorld, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     userClubId: normalized.clubId,
+     nextSeasonLabel,
+@@ -6122,4 +6180,5 @@ export function completeCareerSeasonAndStartNext(
+ 
+   const ceremoniesReport = generateSeasonAwardCeremoniesReport({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: normalized.player,
+     seasonStats: activeStats,
+@@ -6247,4 +6306,14 @@ export function completeCareerSeasonAndStartNext(
+   }
+ 
++  const titles: [string,string][] = [];
++  for (const country of pyramidReport.countries)
++    for (const d of country.divisions) titles.push([d.championClubId,getOfflineLeagueById(d.leagueId).name]);
++  for (const cup of finalizedCups) if (cup.championClubId) titles.push([cup.championClubId,cup.name]);
++  const nextOverrides = advanceLifecycle({
++    career: normalized.careerId, user: normalized.player, season: normalized.seasonLabel, next: nextSeasonLabel,
++    overrides: normalized.worldNews?.squadOverrides ?? { movedPlayersById:{},playerClubOverrides:{} },
++    world: pyramidResult.completedWorld, awards: ceremoniesReport, news: normalized.worldNews, titles,
++  });
++
+   // 4. Build next season's UEFA competitions from actual completed domestic standings, cups & titleholders
+   const nextUefaWorld = createUefaSeasonWorld({
+@@ -6254,5 +6323,5 @@ export function completeCareerSeasonAndStartNext(
+     domesticCups: finalizedCups,
+     relegatedClubIds,
+-    squadOverrides: normalized.worldNews?.squadOverrides,
++    squadOverrides: nextOverrides,
+   });
+ 
+@@ -6283,5 +6352,5 @@ export function completeCareerSeasonAndStartNext(
+   // 7. Reset World Football News and ingest UEFA qualification / final news
+   let nextWorldNews = resetWorldFootballNewsForNewSeason({
+-    state: normalized.worldNews,
++    state: normalized.worldNews ? {...normalized.worldNews,squadOverrides:nextOverrides} : undefined,
+     nextSeasonLabel,
+     clubId: normalized.clubId,
+@@ -6324,5 +6393,7 @@ export function completeCareerSeasonAndStartNext(
+   }
+ 
++  nextWorldNews = retirementNews({...nextWorldNews,squadOverrides:nextOverrides},normalized.clubId);
+   const prevLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: nextOverrides,
+     careerId: normalized.careerId,
+     player: nextPlayer,
+@@ -6378,4 +6449,5 @@ export function completeCareerSeasonAndStartNext(
+     ).eligible;
+     const nextEval = evaluateInternationalCallUp({
++      squadOverrides: nextOverrides,
+       player: nextPlayer,
+       development: nextDevelopment,
+@@ -6395,4 +6467,5 @@ export function completeCareerSeasonAndStartNext(
+       standingTier: computeInternationalStandingTier(nextInternationalForSeason.stats, nextEval),
+       activeCallUp: buildInternationalCallUpOffer({
++        squadOverrides: nextOverrides,
+         player: nextPlayer,
+         evaluation: nextEval,
+@@ -6440,5 +6513,11 @@ export function completeCareerSeasonAndStartNext(
+   }
+ 
+-  const nextSave = persistPlayerCareerSave(draftSave, storage);
++  let nextSave:PlayerCareerSave;
++  try {
++    nextSave=persistPlayerCareerSave(draftSave,storage);
++  } catch(error) {
++    applyOfflinePyramidAssignments(normalized.seasonWorld?.clubLeagueAssignments??null);
++    throw error;
++  }
+ 
+   return {
+@@ -6623,4 +6702,5 @@ export function negotiateCareerContractOffer(
+ 
+     const outcome = evaluateContractNegotiation({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: normalized.player,
+       club,
+@@ -6723,4 +6803,5 @@ export function negotiateCareerContractOffer(
+ 
+   const outcome = evaluateContractNegotiation({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: normalized.player,
+     club,
+@@ -6862,4 +6943,5 @@ export function requestCareerTransferListing(
+   const nextTrust = Math.max(0, economy.managerTrust - 6);
+   let nextOffers = generateRealisticTransferOffers({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: normalized.player,
+     development: normalized.development,
+@@ -6879,4 +6961,5 @@ export function requestCareerTransferListing(
+   if (currentClubObj) {
+     const loan = generateLoanTransferOffer({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: normalized.player,
+       currentClub: currentClubObj,
+@@ -7005,4 +7088,5 @@ export function terminateCareerContractToFreeAgent(
+ 
+   const freeOffers = generateFreeAgentOffers({
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     player: freeAgentPlayer,
+     development: normalized.development,
+@@ -7284,4 +7368,5 @@ export function resolveUnplayedCareerMatchDay(
+       }
+       nextTransfers = generateFreeAgentOffers({
++        squadOverrides: normalized.worldNews?.squadOverrides,
+         player: finalPlayer,
+         development: nextDev,
+@@ -7728,4 +7813,5 @@ export function resolveCareerEventChoice(
+   if ((ef.boostTransferInterest || ef.requestTransferListing) && normalized.contract) {
+     nextTransfers = generateRealisticTransferOffers({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: normalized.player,
+       development: nextDev,
+@@ -7739,4 +7825,5 @@ export function resolveCareerEventChoice(
+   } else if ((ef.boostTransferInterest || ef.requestTransferListing) && !normalized.contract) {
+     nextTransfers = generateFreeAgentOffers({
++      squadOverrides: normalized.worldNews?.squadOverrides,
+       player: normalized.player,
+       development: nextDev,
+@@ -7750,4 +7837,5 @@ export function resolveCareerEventChoice(
+ 
+   let nextLifeAfterEvt = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -7967,4 +8055,5 @@ export function purchaseCareerLifestyleItem(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8043,4 +8132,5 @@ export function sellCareerLifestyleItem(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8097,4 +8187,5 @@ export function toggleCareerPropertyRental(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8150,4 +8241,5 @@ export function performCareerLifeAction(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8259,4 +8351,5 @@ export function answerCareerPressQuestion(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8370,4 +8463,5 @@ export function dismissCareerPressConference(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8406,4 +8500,5 @@ export function triggerScheduledMediaInterview(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8525,4 +8620,5 @@ export function runNationalTeamCampTraining(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   let nextLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8568,4 +8664,5 @@ export function getPlayerCareerLifestylePortfolio(save: PlayerCareerSave) {
+   const club = save.clubId ? findOfflineClubById(save.clubId) ?? null : null;
+   const life = normalizePlayerLifeState(save.life, {
++    squadOverrides: save.worldNews?.squadOverrides,
+     careerId: save.careerId,
+     player: save.player,
+@@ -8800,4 +8897,5 @@ export function performOpenWorldFatigueActivity(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   let nextLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -8938,4 +9036,5 @@ export function skipScheduledCareerTrainingDay(
+   const club = normalized.clubId ? findOfflineClubById(normalized.clubId) ?? null : null;
+   let nextLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+@@ -9352,4 +9451,5 @@ export function attendCareerAwardCeremony(
+ 
+   let nextLife = normalizePlayerLifeState(normalized.life, {
++    squadOverrides: normalized.worldNews?.squadOverrides,
+     careerId: normalized.careerId,
+     player: normalized.player,
+diff --git a/src/game/playerCareerAwards.ts b/src/game/playerCareerAwards.ts
+index 31a4f57..e56dac9 100644
+--- a/src/game/playerCareerAwards.ts
++++ b/src/game/playerCareerAwards.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ /**
+  * FOOTBALL BLITZ 2027 — Cinematic End-of-Season Award Ceremonies Engine
+@@ -236,4 +237,5 @@ const CURATED_GLOBAL_ELITE_PEERS: readonly CuratedEliteFallback[] = [
+ 
+ function collectRealPeerCandidates(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   seasonLabel: string;
+   userClubId: string | null;
+@@ -406,5 +408,5 @@ function collectRealPeerCandidates(params: {
+       const club = findOfflineClubById(clubId);
+       if (!club) continue;
+-      const topSlice = [...squad]
++      const topSlice = careerRoster(clubId, params.squadOverrides, squad)
+         .filter((pl) => !pl.isCreatedPlayer)
+         .sort((a, b) => b.overall - a.overall)
+@@ -453,5 +455,5 @@ function collectRealPeerCandidates(params: {
+ 
+   // 3. Always ensure global superstar benchmarks exist when top5 leagues weren't cached
+-  for (const star of CURATED_GLOBAL_ELITE_PEERS) {
++  for (const star of params.squadOverrides?.lifecycle ? [] : CURATED_GLOBAL_ELITE_PEERS) {
+     const alreadyExists = peers.some(
+       (p) => p.playerName.toLowerCase() === star.name.toLowerCase()
+@@ -746,4 +748,5 @@ function finalizeCategory(params: {
+  */
+ export function generateSeasonAwardCeremoniesReport(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   seasonStats: CareerActiveSeasonStats;
+@@ -791,4 +794,5 @@ export function generateSeasonAwardCeremoniesReport(params: {
+ 
+   const peers = collectRealPeerCandidates({
++    squadOverrides: params.squadOverrides,
+     seasonLabel: seasonStats.seasonLabel,
+     userClubId: seasonStats.clubId,
+diff --git a/src/game/playerCareerCorrection.test.ts b/src/game/playerCareerCorrection.test.ts
+index 05f76c5..3f6c755 100644
+--- a/src/game/playerCareerCorrection.test.ts
++++ b/src/game/playerCareerCorrection.test.ts
+@@ -62,5 +62,5 @@ test('Correction 1: Training Ground completion marks Today completed, blocks rep
+     lastName: 'Silva',
+     nationality: 'Spain',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'CAM' as const,
+     archetype: 'playmaker' as const,
+diff --git a/src/game/playerCareerEvents.ts b/src/game/playerCareerEvents.ts
+index 8f737e6..1a32a4a 100644
+--- a/src/game/playerCareerEvents.ts
++++ b/src/game/playerCareerEvents.ts
+@@ -1,5 +1,5 @@
++import { careerRoster } from './aiLifecycle';
+ import {
+   findOfflineClubById,
+-  getOfflineSquadForClub,
+ } from '../data/football/offlineDb';
+ import type { ClubMeta, PlayerRecord } from '../data/football/types';
+@@ -340,4 +340,5 @@ function buildPortraitForPlayer(record: PlayerRecord | null | undefined): Career
+ 
+ export function buildCareerEventContext(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   careerId: string;
+   player: PlayerRecord;
+@@ -361,5 +362,5 @@ export function buildCareerEventContext(params: {
+ }): CareerEventContext {
+   const club = params.clubId ? findOfflineClubById(params.clubId) ?? null : null;
+-  const squad = club ? getOfflineSquadForClub(club.id) : [];
++  const squad = club ? careerRoster(club.id, params.squadOverrides) : [];
+   const teammates = squad.filter((p) => p.id !== params.player.id);
+   const posGroup = getPositionGroupForEvents(params.player.primaryPosition as CareerPositionCode);
+diff --git a/src/game/playerCareerEventsAndOffers.test.ts b/src/game/playerCareerEventsAndOffers.test.ts
+index fe4d6cc..a76c35b 100644
+--- a/src/game/playerCareerEventsAndOffers.test.ts
++++ b/src/game/playerCareerEventsAndOffers.test.ts
+@@ -58,5 +58,5 @@ function makeDraft(overrides: Partial<PlayerCareerDraft> = {}): PlayerCareerDraf
+     lastName: 'Ramos',
+     nationality: 'Spain',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST',
+     secondaryPosition: 'LW',
+diff --git a/src/game/playerCareerFinance.test.ts b/src/game/playerCareerFinance.test.ts
+index a29744c..d92ba1f 100644
+--- a/src/game/playerCareerFinance.test.ts
++++ b/src/game/playerCareerFinance.test.ts
+@@ -120,5 +120,5 @@ test('Phase 9.2 — Goalkeeper behind higher-rated #1 stays unused_sub/not_selec
+       firstName: 'Hugo',
+       lastName: 'Valdes',
+-      age: 19,
++      age: 18,
+       primaryPosition: 'GK',
+       secondaryPosition: null,
+@@ -450,5 +450,5 @@ test('Phase 9.6 — Contract expiry with low trust & Mutual Release transition c
+   // Part B: Mutual release & day-by-day calendar advance + Free Agent offer signing + Loan signing
+   let relSave = createAndSavePlayerCareer(
+-    makeDraft({ age: 20 }),
++    makeDraft({ age: 18 }),
+     storage,
+     Date.now() + 1000,
+diff --git a/src/game/playerCareerFinance.ts b/src/game/playerCareerFinance.ts
+index d72c6ec..3d2430a 100644
+--- a/src/game/playerCareerFinance.ts
++++ b/src/game/playerCareerFinance.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ import {
+   findOfflineClubById,
+@@ -4,5 +5,4 @@ import {
+   getOfflineLeagueById,
+   getOfflineLeagues,
+-  getOfflineSquadForClub,
+ } from '../data/football/offlineDb';
+ import type { ClubMeta, LeagueId, PlayerRecord } from '../data/football/types';
+@@ -1050,4 +1050,5 @@ export function processWeeklyEconomyTick(params: {
+ 
+ export function evaluateContractNegotiation(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   club: ClubMeta;
+@@ -1085,5 +1086,5 @@ export function evaluateContractNegotiation(params: {
+     player,
+     club,
+-    getOfflineSquadForClub(club.id),
++    careerRoster(club.id, params.squadOverrides),
+     difficulty
+   );
+@@ -1315,4 +1316,5 @@ export function evaluateContractNegotiation(params: {
+ 
+ export function generateLoanTransferOffer(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   currentClub: ClubMeta;
+@@ -1343,5 +1345,5 @@ export function generateLoanTransferOffer(params: {
+         continue;
+       }
+-      const squad = getOfflineSquadForClub(candidate.id);
++      const squad = careerRoster(candidate.id, params.squadOverrides);
+       const comp = evaluatePositionCompetition(player, candidate, squad, difficulty);
+       if (comp.projectedDepthRank > 2) continue;
+@@ -1427,4 +1429,5 @@ export function generateLoanTransferOffer(params: {
+ 
+ export function generateFreeAgentOffers(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   development: PlayerCareerDevelopmentState;
+@@ -1491,5 +1494,5 @@ export function generateFreeAgentOffers(params: {
+         continue;
+       }
+-      const squad = getOfflineSquadForClub(club.id);
++      const squad = careerRoster(club.id, params.squadOverrides);
+       const comp = evaluatePositionCompetition(player, club, squad, difficulty);
+       if (comp.projectedDepthRank > 3) continue;
+diff --git a/src/game/playerCareerFixUpdate.test.ts b/src/game/playerCareerFixUpdate.test.ts
+index a2e3c96..513d1bc 100644
+--- a/src/game/playerCareerFixUpdate.test.ts
++++ b/src/game/playerCareerFixUpdate.test.ts
+@@ -52,5 +52,5 @@ test('Fix Update 1: Career Dashboard Advance Day system progresses day-by-day an
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'ST' as const,
+     archetype: 'finisher' as const,
+@@ -151,5 +151,5 @@ test('Fix Update 2: Accurate ground, power, and controlled lofted shots enter be
+     lastName: 'Striker',
+     nationality: 'Spain',
+-    age: 22,
++    age: 18,
+     primaryPosition: 'ST' as const,
+     archetype: 'finisher' as const,
+@@ -240,5 +240,5 @@ test('Fix Update 3: Created player controls in Player Career matches support mov
+     lastName: 'Wing',
+     nationality: 'Brazil',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'LW' as const,
+     archetype: 'winger' as const,
+diff --git a/src/game/playerCareerInternational.ts b/src/game/playerCareerInternational.ts
+index 5ec59bd..350e632 100644
+--- a/src/game/playerCareerInternational.ts
++++ b/src/game/playerCareerInternational.ts
+@@ -1,2 +1,3 @@
++import { nationalPool as nationalPoolForCareer } from './aiLifecycle';
+ import {
+   findOfflineClubById,
+@@ -1531,5 +1532,5 @@ export function buildVerifiedNationalTeamSquadFromPool(
+ }
+ 
+-export function getNationalTeamSquadSync(nationalityOrTeamId: string): PlayerRecord[] {
++export function getNationalTeamSquadSync(nationalityOrTeamId: string, squadOverrides?: import('./worldFootballNews').WorldSquadOverrides): PlayerRecord[] {
+   const team =
+     findNationalTeamById(nationalityOrTeamId) ??
+@@ -1537,9 +1538,10 @@ export function getNationalTeamSquadSync(nationalityOrTeamId: string): PlayerRec
+   if (!team || !team.supported) return [];
+   const pool = getOfflinePlayersByNationality(team.nationality);
+-  return buildVerifiedNationalTeamSquadFromPool(team, pool);
++  return buildVerifiedNationalTeamSquadFromPool(team, nationalPoolForCareer(pool,team.nationality,squadOverrides));
+ }
+ 
+ export async function loadNationalTeamSquadFromLocalDb(
+-  nationalityOrTeamId: string
++  nationalityOrTeamId: string,
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides,
+ ): Promise<PlayerRecord[]> {
+   const team =
+@@ -1548,5 +1550,5 @@ export async function loadNationalTeamSquadFromLocalDb(
+   if (!team || !team.supported) return [];
+   const pool = await loadOfflinePlayersByNationality(team.nationality);
+-  return buildVerifiedNationalTeamSquadFromPool(team, pool);
++  return buildVerifiedNationalTeamSquadFromPool(team, nationalPoolForCareer(pool,team.nationality,squadOverrides));
+ }
+ 
+@@ -1763,4 +1765,5 @@ export function getInternationalMatchObjectives(
+  */
+ export function evaluateInternationalCallUp(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   development: PlayerCareerDevelopmentState;
+@@ -1815,5 +1818,5 @@ export function evaluateInternationalCallUp(params: {
+ 
+   const team = eligibility.nationalTeam;
+-  const nationalPool = getOfflinePlayersByNationality(team.nationality);
++  const nationalPool = nationalPoolForCareer(getOfflinePlayersByNationality(team.nationality),team.nationality,params.squadOverrides);
+   const sameLineCompetitors = nationalPool
+     .filter(
+@@ -2018,4 +2021,5 @@ export function evaluateInternationalCallUp(params: {
+  */
+ export function buildInternationalCallUpOffer(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   evaluation: InternationalCallUpEvaluation;
+@@ -2081,5 +2085,5 @@ export function buildInternationalCallUpOffer(params: {
+   }
+ 
+-  const squadPool = getOfflinePlayersByNationality(team.nationality);
++  const squadPool = nationalPoolForCareer(getOfflinePlayersByNationality(team.nationality),team.nationality,params.squadOverrides);
+   const squadPreviewNames = [
+     `${player.shortName} (${player.overall} OVR · ${player.primaryPosition})`,
+diff --git a/src/game/playerCareerLife.ts b/src/game/playerCareerLife.ts
+index b0de611..8222970 100644
+--- a/src/game/playerCareerLife.ts
++++ b/src/game/playerCareerLife.ts
+@@ -1,5 +1,5 @@
++import { careerRoster } from './aiLifecycle';
+ import {
+   findOfflineClubById,
+-  getOfflineSquadForClub,
+ } from '../data/football/offlineDb';
+ import type { ClubMeta, PlayerRecord } from '../data/football/types';
+@@ -409,10 +409,11 @@ function buildTeammatesMapForClub(
+   clubId: string | null,
+   playerId: string,
+-  existingMap?: Record<string, TeammateRelationshipRecord>
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides,
++    existingMap?: Record<string, TeammateRelationshipRecord>
+ ): Record<string, TeammateRelationshipRecord> {
+   if (!clubId) return existingMap ?? {};
+   const club = findOfflineClubById(clubId);
+   if (!club) return existingMap ?? {};
+-  const squad = getOfflineSquadForClub(club.id)
++  const squad = careerRoster(club.id, squadOverrides)
+     .filter((p) => p.id !== playerId)
+     .sort((a, b) => b.overall - a.overall)
+@@ -452,4 +453,5 @@ function buildTeammatesMapForClub(
+ 
+ export function createInitialPlayerLifeState(params: {
++  squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   careerId: string;
+   player: PlayerRecord;
+@@ -648,5 +650,5 @@ export function createInitialPlayerLifeState(params: {
+     manager,
+     agent,
+-    teammates: buildTeammatesMapForClub(params.club?.id ?? null, params.player.id),
++    teammates: buildTeammatesMapForClub(params.club?.id ?? null, params.player.id, params.squadOverrides),
+     family,
+     friends,
+@@ -669,4 +671,5 @@ export function normalizePlayerLifeState(
+   raw: Partial<PlayerCareerLifeState> | undefined | null,
+   fallback: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+     careerId: string;
+     player: PlayerRecord;
+@@ -680,5 +683,5 @@ export function normalizePlayerLifeState(
+       player: fallback.player,
+       club: fallback.club,
+-      initialReputation: fallback.reputation,
++      initialReputation: fallback.reputation, squadOverrides: fallback.squadOverrides,
+     });
+   }
+@@ -687,5 +690,5 @@ export function normalizePlayerLifeState(
+     player: fallback.player,
+     club: fallback.club,
+-    initialReputation: fallback.reputation,
++    initialReputation: fallback.reputation, squadOverrides: fallback.squadOverrides,
+   });
+ 
+@@ -719,4 +722,5 @@ export function normalizePlayerLifeState(
+     fallback.club?.id ?? null,
+     fallback.player.id,
++    fallback.squadOverrides,
+     raw.teammates
+   );
+diff --git a/src/game/playerCareerLifeExpansion.test.ts b/src/game/playerCareerLifeExpansion.test.ts
+index dfb820a..0cd2e66 100644
+--- a/src/game/playerCareerLifeExpansion.test.ts
++++ b/src/game/playerCareerLifeExpansion.test.ts
+@@ -88,5 +88,5 @@ function createSignedTestCareer(options?: {
+     firstName: 'Liam',
+     lastName: 'Vance',
+-    age: options?.age ?? 21,
++    age: 18,
+     nationality: options?.nationality ?? 'England',
+     position: 'ST' as const,
+@@ -102,4 +102,5 @@ function createSignedTestCareer(options?: {
+     }
+   );
++  save.player.age = options?.age ?? 21;
+   if (typeof options?.walletOverride === 'number' && save.economy) {
+     save = normalizeCareerSave({
+@@ -376,4 +377,5 @@ describe('Football Blitz 2027 — Relationships, Reputation, Press Conferences,
+         partner: {
+           ...lifeState.romance.partner!,
++          age: 22, // Adult partner for the later family eligibility check.
+           score: 76,
+           trust: 78,
+diff --git a/src/game/playerCareerPhase23.test.ts b/src/game/playerCareerPhase23.test.ts
+index 69ea37c..8c5fb4d 100644
+--- a/src/game/playerCareerPhase23.test.ts
++++ b/src/game/playerCareerPhase23.test.ts
+@@ -109,5 +109,5 @@ test('Phase 2: position competition honestly distinguishes elite club vs smaller
+     primaryPosition: 'ST' as const,
+     archetype: 'finisher' as const,
+-    age: 19,
++    age: 18,
+   };
+   const created = buildCreatedPlayerRecord(draft, { playerId: 'pc-test-st' });
+@@ -221,5 +221,5 @@ test('Phase 3: engine enforces strict player-lock, blocks switching/GK toggle, s
+       primaryPosition: 'ST',
+       archetype: 'finisher',
+-      age: 22,
++      age: 18,
+     },
+     { playerId: 'pc-lock-st' }
+diff --git a/src/game/playerCareerPhase4.test.ts b/src/game/playerCareerPhase4.test.ts
+index 1f10b21..4444f68 100644
+--- a/src/game/playerCareerPhase4.test.ts
++++ b/src/game/playerCareerPhase4.test.ts
+@@ -176,7 +176,8 @@ test('Phase 4.3: Development potential depends on age, slows near peak, and prev
+     firstName: 'Veteran',
+     lastName: 'Pro',
+-    age: 29,
++    age: 18,
+     primaryPosition: 'ST',
+   });
++  olderPlayer.age = 29;
+   const youngDev = createInitialDevelopmentState(youngPlayer);
+   const olderDev = createInitialDevelopmentState(olderPlayer);
+@@ -228,5 +229,5 @@ test('Phase 4.4: Single light training session is not guaranteed to produce an i
+     firstName: 'Lucas',
+     lastName: 'Silva',
+-    age: 22,
++    age: 18,
+     primaryPosition: 'CM',
+     archetype: 'playmaker',
+@@ -259,5 +260,5 @@ test('Phase 4.5 & 4.7: Fitness, fatigue, gradual rest recovery, match engine con
+     firstName: 'Mateo',
+     lastName: 'Rojas',
+-    age: 19,
++    age: 18,
+     primaryPosition: 'ST' as const,
+     archetype: 'finisher' as const,
+diff --git a/src/game/playerCareerPhase5.test.ts b/src/game/playerCareerPhase5.test.ts
+index 47582b4..c8e472b 100644
+--- a/src/game/playerCareerPhase5.test.ts
++++ b/src/game/playerCareerPhase5.test.ts
+@@ -47,5 +47,5 @@ function createSampleDraft(overrides?: Partial<PlayerCareerDraft>): PlayerCareer
+     lastName: 'Vargas',
+     nationality: 'Spain',
+-    age: 19,
++    age: 18,
+     heightCm: 181,
+     preferredFoot: 'Right',
+diff --git a/src/game/playerCareerPhase6.test.ts b/src/game/playerCareerPhase6.test.ts
+index 2267a0f..83c2b74 100644
+--- a/src/game/playerCareerPhase6.test.ts
++++ b/src/game/playerCareerPhase6.test.ts
+@@ -48,5 +48,5 @@ function makeDraft(overrides: Partial<PlayerCareerDraft> = {}): PlayerCareerDraf
+     lastName: 'Silva',
+     nationality: 'Spain',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST',
+     secondaryPosition: 'CF',
+@@ -274,5 +274,5 @@ test('Phase 6 — Accepting an international call-up schedules the international
+       nationality: 'Norway',
+       primaryPosition: 'CAM',
+-      age: 21,
++      age: 18,
+     }),
+     storage,
+@@ -373,5 +373,5 @@ test('Phase 6 — Playing an international match connects to the 2D match engine
+       nationality: 'Brazil',
+       primaryPosition: 'ST',
+-      age: 21,
++      age: 18,
+     }),
+     storage,
+@@ -640,5 +640,5 @@ test('Phase 6 — Declining an international call-up clears the active offer and
+       secondaryPosition: null,
+       archetype: 'goalkeeper_specialist',
+-      age: 22,
++      age: 18,
+     }),
+     storage,
+diff --git a/src/game/playerCareerPhase7.test.ts b/src/game/playerCareerPhase7.test.ts
+index ce98d21..8a045ab 100644
+--- a/src/game/playerCareerPhase7.test.ts
++++ b/src/game/playerCareerPhase7.test.ts
+@@ -53,5 +53,5 @@ test('Phase 7 — Individual Awards include all 10 required awards and never awa
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST' as CareerPositionCode,
+   };
+@@ -88,5 +88,5 @@ test('Phase 7 — Elite season performances earn Player of the Match, Golden Boo
+     lastName: 'Silva',
+     nationality: 'Brazil',
+-    age: 21,
++    age: 18,
+     primaryPosition: 'ST' as CareerPositionCode,
+   };
+@@ -203,5 +203,5 @@ test('Phase 7 — Elite season performances earn Player of the Match, Golden Boo
+   // Verify Season-by-Season History recorded 2026/27 and advanced to 2027/28 without erasing career records
+   assert.equal(save.seasonLabel, '2027/28');
+-  assert.equal(save.player.age, 22);
++  assert.equal(save.player.age, 19);
+   assert.equal(save.legacy?.seasonHistory.length, 1);
+   assert.equal(save.legacy?.seasonHistory[0].seasonLabel, '2026/27');
+@@ -233,5 +233,5 @@ test('Phase 7 — Positional Best awards work for GK, DEF, and MID and Season Hi
+     lastName: 'Becker',
+     nationality: 'Germany',
+-    age: 24,
++    age: 18,
+     primaryPosition: 'GK' as CareerPositionCode,
+     archetype: 'goalkeeper_specialist' as const,
+diff --git a/src/game/playerCareerSeason.test.ts b/src/game/playerCareerSeason.test.ts
+index 2ebf992..64078ad 100644
+--- a/src/game/playerCareerSeason.test.ts
++++ b/src/game/playerCareerSeason.test.ts
+@@ -110,5 +110,5 @@ test('User Match Result + Player Statistics + Clean Sheet Strictness update Leag
+     lastName: 'Mercer',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST' as CareerPositionCode,
+   };
+@@ -346,5 +346,5 @@ test('Calendar progression advances simulation & persists offline + Cross-League
+     lastName: 'Rojas',
+     nationality: 'Spain',
+-    age: 22,
++    age: 18,
+     primaryPosition: 'CAM' as CareerPositionCode,
+   };
+diff --git a/src/game/playerCareerSeason.ts b/src/game/playerCareerSeason.ts
+index 4a19dd6..31a4152 100644
+--- a/src/game/playerCareerSeason.ts
++++ b/src/game/playerCareerSeason.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ import { resolveTeamLineup } from '../data/football/formations';
+ import {
+@@ -907,28 +908,6 @@ function getClubRosterWithCareerPlayer(
+ ): PlayerRecord[] {
+   const realSquad = getOfflineSquadForClub(club.id);
+-  let baseSquad = realSquad.length > 0 ? realSquad : buildFallbackSquadForClub(club);
+-
+-  if (worldSquadOverrides) {
+-    const assignments = worldSquadOverrides.playerClubOverrides ?? {};
+-    const movedPool = worldSquadOverrides.movedPlayersById ?? {};
+-    const remaining = baseSquad.filter((p) => {
+-      const ov = assignments[p.id];
+-      return !ov || ov.toClubId === club.id;
+-    });
+-    const existingIds = new Set(remaining.map((p) => p.id));
+-    const incoming: PlayerRecord[] = [];
+-    for (const ov of Object.values(assignments)) {
+-      if (ov.toClubId === club.id && !existingIds.has(ov.playerId)) {
+-        const moved = movedPool[ov.playerId];
+-        if (moved) {
+-          incoming.push({ ...moved, clubId: club.id });
+-          existingIds.add(ov.playerId);
+-        }
+-      }
+-    }
+-    if (incoming.length > 0 || remaining.length !== baseSquad.length) {
+-      baseSquad = [...incoming, ...remaining];
+-    }
+-  }
++  const baseSquad = careerRoster(club.id, worldSquadOverrides,
++    realSquad.length ? realSquad : buildFallbackSquadForClub(club));
+ 
+   if (!careerPlayer || careerPlayer.clubId !== club.id) {
+diff --git a/src/game/playerCareerStorage.ts b/src/game/playerCareerStorage.ts
+index ae00b4c..cf40ee6 100644
+--- a/src/game/playerCareerStorage.ts
++++ b/src/game/playerCareerStorage.ts
+@@ -1,2 +1,50 @@
++import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
++import type { Lifecycle } from './aiLifecycle';
++
++// 15 bits per UTF-16 code unit, excluding quotes, escapes and surrogates.
++// An explicit pad count makes the final partial byte lossless.
++function compactText(json:string){
++  const bytes=deflateSync(strToU8(json),{level:4});
++  const chunks:string[]=[];
++  const chars:number[]=[];
++  let bits=0,buffer=0;
++  for(const b of bytes){
++    buffer=(buffer<<8)|b;
++    bits+=8;
++    if(bits>=15){
++      bits-=15;
++      chars.push(256+((buffer>>>bits)&32767));
++      if(chars.length===8192){chunks.push(String.fromCharCode(...chars));chars.length=0}
++    }
++  }
++  if(bits)chars.push(256+((buffer<<(15-bits))&32767));
++  return String.fromCharCode(65+(15-bits)%15)+chunks.join('')+String.fromCharCode(...chars);
++}
++function expandText(text:string){
++  const bytes=new Uint8Array(((text.length-1)*15-(text.charCodeAt(0)-65))/8);
++  let bits=0,buffer=0,n=0;
++  for(let i=1;i<text.length;i++){
++    buffer=(buffer<<15)|(text.charCodeAt(i)-256);
++    bits+=15;
++    while(bits>=8){bits-=8;bytes[n++]=(buffer>>>bits)&255}
++  }
++  return strFromU8(inflateSync(bytes));
++}
++// Lifecycle is immutable between rollovers. Reuse compressed text for daily autosaves.
++const packedWorlds = new WeakMap<Lifecycle,string>();
++function packLifecycle(w:Lifecycle){
++  const cached=packedWorlds.get(w);
++  if(cached)return cached;
++  const text=compactText(JSON.stringify(w));
++  packedWorlds.set(w,text);
++  return text;
++}
++function unpackLifecycle(text:string):Lifecycle{
++  const w:Lifecycle=JSON.parse(expandText(text));
++  if(w.version!==1 || !w.growth || !w.academy || !w.retired || !w.history)
++    throw new Error('Unsupported AI world data');
++  packedWorlds.set(w,text);
++  return w;
++}
+ import type { LeagueId, PositionCode } from '../data/football/types';
+ import type {
+@@ -1134,4 +1182,6 @@ export function serializeCareerSaveForStorage<
+       ),
+     };
++    const ov=save.worldNews.squadOverrides;
++    if(ov?.lifecycle)wn.squadOverrides={...ov,lifecycle:undefined,aiV1:packLifecycle(ov.lifecycle)};
+     if (compactionLevel >= 1) {
+       const maxArticles = compactionLevel === 2 ? 15 : 35;
+@@ -1158,5 +1208,10 @@ export function serializeCareerSaveForStorage<
+  */
+ export function deserializeCareerSaveFromStorage(raw: string): unknown {
+-  const parsed: unknown = JSON.parse(raw);
++  let parsed: unknown = JSON.parse(raw);
++  if(parsed && typeof parsed==='object' && 'compressedCareerV1' in parsed && typeof parsed.compressedCareerV1==='string'){
++    const body=JSON.parse(expandText(parsed.compressedCareerV1));
++    body.worldNews.squadOverrides.aiV1=(parsed as Record<string,unknown>).aiV1;
++    parsed=body;
++  }
+   if (!parsed || typeof parsed !== 'object') return parsed;
+   const obj = parsed as Record<string, unknown>;
+@@ -1177,4 +1232,9 @@ export function deserializeCareerSaveFromStorage(raw: string): unknown {
+   if (restored.worldNews && typeof restored.worldNews === 'object') {
+     const wn = restored.worldNews as Record<string, unknown>;
++    const ov=wn.squadOverrides as Record<string,unknown>|undefined;
++    if(typeof ov?.aiV1==='string'){
++      ov.lifecycle=unpackLifecycle(ov.aiV1);
++      delete ov.aiV1;
++    }
+     if (wn.monthStartSnapshots && typeof wn.monthStartSnapshots === 'object') {
+       restored.worldNews = {
+@@ -1206,5 +1266,20 @@ export function writeCareerSaveToStorage<
+     try {
+       const serialized = serializeCareerSaveForStorage(save, level);
+-      storage.setItem(key, serialized);
++      if (!save.worldNews?.squadOverrides.lifecycle || serialized.length < 740000) {
++        try {
++          storage.setItem(key, serialized);
++          return true;
++        } catch(error) {
++          if(!save.worldNews?.squadOverrides.lifecycle)throw error;
++        }
++      }
++      {
++        // Preserve full detail before attempting the game's existing lossy tiers.
++        const body=JSON.parse(serialized);
++        const aiV1=body.worldNews.squadOverrides.aiV1;
++        delete body.worldNews.squadOverrides.aiV1;
++        storage.setItem(key,JSON.stringify({careerId:body.careerId,seasonLabel:body.seasonLabel,
++          compressedCareerV1:compactText(JSON.stringify(body)),aiV1}));
++      }
+       return true;
+     } catch {
+diff --git a/src/game/playerCareerTransfers.ts b/src/game/playerCareerTransfers.ts
+index 7e0529e..174e5de 100644
+--- a/src/game/playerCareerTransfers.ts
++++ b/src/game/playerCareerTransfers.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ import {
+   findOfflineClubById,
+@@ -1046,4 +1047,5 @@ export function createInitialCareerHistory(params: {
+  */
+ export function generateContractRenewalOffer(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   development: PlayerCareerDevelopmentState;
+@@ -1065,5 +1067,5 @@ export function generateContractRenewalOffer(params: {
+   if (!club) return null;
+   const league = getOfflineLeagueById(club.leagueId);
+-  const squad = getOfflineSquadForClub(club.id);
++  const squad = careerRoster(club.id, params.squadOverrides);
+   const comp = evaluatePositionCompetition(
+     player,
+@@ -1188,4 +1190,5 @@ export function generateContractRenewalOffer(params: {
+  */
+ export function generateRealisticTransferOffers(params: {
++    squadOverrides?: import('./worldFootballNews').WorldSquadOverrides;
+   player: PlayerRecord;
+   development: PlayerCareerDevelopmentState;
+@@ -1293,5 +1296,5 @@ export function generateRealisticTransferOffers(params: {
+       }
+ 
+-      const squad = getOfflineSquadForClub(candidateClub.id);
++      const squad = careerRoster(candidateClub.id, params.squadOverrides);
+       const comp = evaluatePositionCompetition(player, candidateClub, squad, difficulty);
+ 
+diff --git a/src/game/staminaFatigueAttendance.test.ts b/src/game/staminaFatigueAttendance.test.ts
+index a99dd3c..6c6b817 100644
+--- a/src/game/staminaFatigueAttendance.test.ts
++++ b/src/game/staminaFatigueAttendance.test.ts
+@@ -60,5 +60,5 @@ function makeTestCareerSave(storage: MemoryStorage, nowMs = 1_720_000_000_000):
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST',
+     secondaryPosition: 'RW',
+diff --git a/src/game/uefaCompetitions.test.ts b/src/game/uefaCompetitions.test.ts
+index a573b8b..81f4593 100644
+--- a/src/game/uefaCompetitions.test.ts
++++ b/src/game/uefaCompetitions.test.ts
+@@ -428,5 +428,5 @@ test('Player Career integration: play user UEFA match, persist compactly, genera
+     lastName: 'Vance',
+     nationality: 'England',
+-    age: 20,
++    age: 18,
+     primaryPosition: 'ST' as const,
+   };
+diff --git a/src/game/uefaCompetitions.ts b/src/game/uefaCompetitions.ts
+index fc6b5ed..8ed3e7c 100644
+--- a/src/game/uefaCompetitions.ts
++++ b/src/game/uefaCompetitions.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ import { LEAGUES_BY_ID } from '../data/football/leagues';
+ import {
+@@ -4,5 +5,4 @@ import {
+   getOfflineClubById,
+   getOfflineClubsForLeague,
+-  getOfflineSquadForClub,
+ } from '../data/football/offlineDb';
+ import {
+@@ -678,24 +678,5 @@ function getEffectiveSquad(
+   squadOverrides?: WorldSquadOverrides
+ ): PlayerRecord[] {
+-  const base = getOfflineSquadForClub(clubId);
+-  if (!squadOverrides) return base;
+-  const club = findOfflineClubById(clubId);
+-  if (!club) return base;
+-  // Apply transfer overrides cleanly if present
+-  const overrides = squadOverrides.playerClubOverrides ?? {};
+-  const moved = squadOverrides.movedPlayersById ?? {};
+-  const departed = new Set<string>();
+-  const incoming: PlayerRecord[] = [];
+-  for (const [pid, assign] of Object.entries(overrides)) {
+-    if (assign.fromClubId === clubId && assign.toClubId !== clubId) {
+-      departed.add(pid);
+-    } else if (assign.toClubId === clubId && moved[pid]) {
+-      incoming.push(moved[pid]);
+-    }
+-  }
+-  const filtered = base.filter((p) => !departed.has(p.id));
+-  if (incoming.length === 0) return filtered;
+-  const existingIds = new Set(filtered.map((p) => p.id));
+-  return [...filtered, ...incoming.filter((p) => !existingIds.has(p.id))];
++  return careerRoster(clubId, squadOverrides);
+ }
+ 
+diff --git a/src/game/worldFootballNews.ts b/src/game/worldFootballNews.ts
+index 1055e52..25bbe2d 100644
+--- a/src/game/worldFootballNews.ts
++++ b/src/game/worldFootballNews.ts
+@@ -1,2 +1,3 @@
++import { careerRoster } from './aiLifecycle';
+ import { LEAGUES, getLeagueById } from '../data/football/leagues';
+ import {
+@@ -6,5 +7,4 @@ import {
+   getOfflineClubsForLeague,
+   getOfflineLeagueById,
+-  getOfflineSquadForClub,
+ } from '../data/football/offlineDb';
+ import type { ClubMeta, LeagueId, PlayerRecord, PositionCode } from '../data/football/types';
+@@ -115,4 +115,7 @@ export interface CareerWorldTransferAssignment {
+ 
+ export interface WorldSquadOverrides {
++  // Small in-season journal survives front-page and transfer-feed truncation.
++  aiJournal?: Record<string,{clubs:string[],awards:string[]}>;
++  lifecycle?: import('./aiLifecycle').Lifecycle;
+   movedPlayersById: Record<string, PlayerRecord>;
+   playerClubOverrides: Record<string, CareerWorldTransferAssignment>;
+@@ -498,34 +501,5 @@ export function getCareerWorldSquadForClub(
+   overrides?: WorldSquadOverrides | WorldFootballNewsState | null
+ ): PlayerRecord[] {
+-  const baseSquad = getOfflineSquadForClub(clubId);
+-  if (!overrides) return baseSquad;
+-
+-  const squadOv: WorldSquadOverrides =
+-    'squadOverrides' in overrides ? overrides.squadOverrides : overrides;
+-
+-  const assignments = squadOv?.playerClubOverrides ?? {};
+-  const movedPool = squadOv?.movedPlayersById ?? {};
+-
+-  // Filter out players who transferred AWAY from clubId
+-  const remaining = baseSquad.filter((p) => {
+-    const ov = assignments[p.id];
+-    return !ov || ov.toClubId === clubId;
+-  });
+-
+-  const existingIds = new Set(remaining.map((p) => p.id));
+-
+-  // Add players who transferred INTO clubId
+-  const incoming: PlayerRecord[] = [];
+-  for (const ov of Object.values(assignments)) {
+-    if (ov.toClubId === clubId && !existingIds.has(ov.playerId)) {
+-      const moved = movedPool[ov.playerId];
+-      if (moved) {
+-        incoming.push({ ...moved, clubId });
+-        existingIds.add(ov.playerId);
+-      }
+-    }
+-  }
+-
+-  return [...incoming, ...remaining];
++  return careerRoster(clubId, overrides && 'squadOverrides' in overrides ? overrides.squadOverrides : overrides);
+ }
+ 
+@@ -772,4 +746,12 @@ const MAX_WORLD_NEWS_ARTICLES = 260;
+ const MAX_SEEN_STORY_KEYS = 600;
+ 
++function logHonour(state:WorldFootballNewsState,id:string,title:string){
++  const ov=state.squadOverrides;
++  const entry=ov.aiJournal?.[id]??{clubs:[],awards:[]};
++  if(entry.awards.includes(title))return state;
++  return {...state,squadOverrides:{...ov,aiJournal:{...ov.aiJournal,
++    [id]:{...entry,awards:[...entry.awards,title]}}}};
++}
++
+ function addArticleToState(
+   state: WorldFootballNewsState,
+@@ -930,8 +912,11 @@ export function normalizeWorldFootballNewsState(
+     seenStoryKeys: Array.isArray(raw.seenStoryKeys) ? raw.seenStoryKeys : [],
+     squadOverrides: {
++      lifecycle: raw.squadOverrides?.lifecycle,
++      aiJournal: raw.squadOverrides?.aiJournal,
+       movedPlayersById: raw.squadOverrides?.movedPlayersById ?? {},
+       playerClubOverrides: raw.squadOverrides?.playerClubOverrides ?? {},
+     },
+-    activeRumours: Array.isArray(raw.activeRumours) ? raw.activeRumours : [],
++    activeRumours: Array.isArray(raw.activeRumours)
++      ? raw.activeRumours.filter(r=>!raw.squadOverrides?.lifecycle?.retired[r.playerId]) : [],
+     completedTransfers: Array.isArray(raw.completedTransfers) ? raw.completedTransfers : [],
+     pendingReplacementClubPos: raw.pendingReplacementClubPos ?? {},
+@@ -1054,5 +1039,5 @@ function canClubSellPlayer(
+ }
+ 
+-function commitAiTransfer(params: {
++export function commitAiTransfer(params: {
+   state: WorldFootballNewsState;
+   rumour: WorldTransferRumour;
+@@ -1112,5 +1097,11 @@ function commitAiTransfer(params: {
+   };
+ 
++  const trail=state.squadOverrides.aiJournal?.[targetPlayer.id];
+   const nextOverrides: WorldSquadOverrides = {
++    ...state.squadOverrides,
++    aiJournal: {
++      ...state.squadOverrides.aiJournal,
++      [targetPlayer.id]: {clubs:[...(trail?.clubs??[]),fromClub.id,toClub.id],awards:trail?.awards??[]},
++    },
+     movedPlayersById: {
+       ...state.squadOverrides.movedPlayersById,
+@@ -2335,4 +2326,5 @@ function evaluateMonthlyPotmAwards(params: {
+     if (bestRec && bestScore > 0) {
+       anyAwarded = true;
++      nextState=logHonour(nextState,bestRec.playerId,leagueName+' '+monthFull+' Player of the Month');
+       const isUser = bestRec.playerId === userPlayerId;
+       const statLine =
+@@ -2568,4 +2560,6 @@ function evaluateCompletedLeagueChampionsAndAwards(params: {
+       });
+ 
++      for(const award of newAwardRecords)if(award.winnerId)
++        nextState=logHonour(nextState,award.winnerId,award.awardName);
+       const touchesUser = newAwardRecords.some((a) => a.winnerId === userPlayerId);
+       nextState = {
+@@ -3153,5 +3147,5 @@ export function generatePyramidEndOfSeasonNews(params: {
+       const topLg = getLeagueById(dropped.fromLeagueId);
+       const lowerLg = getLeagueById(dropped.toLeagueId);
+-      const squad = getOfflineSquadForClub(dropped.clubId);
++      const squad = careerRoster(dropped.clubId, nextState.squadOverrides);
+       const starPlayer = [...squad].sort((a, b) => b.overall - a.overall)[0];
+       const prevManager = nextState.managersByClub[dropped.clubId];
+@@ -3253,4 +3247,5 @@ export function resetWorldFootballNewsForNewSeason(params: {
+     seasonLabel: params.nextSeasonLabel,
+     squadOverrides: {
++      lifecycle: prev.squadOverrides.lifecycle,
+       movedPlayersById: nextMoved,
+       playerClubOverrides: nextOverrides,
+@@ -3438,2 +3433,30 @@ export function finalizeDomesticCupsForSeason(
+ 
+ 
++
++export function retirementNews(state: WorldFootballNewsState, userClubId: string|null) {
++  const w = state.squadOverrides.lifecycle;
++  if (!w || w.entered !== state.seasonLabel) return state;
++  if(state.articles.some(a=>a.storyKey==='retirement-round:'+w.completed))return state;
++  const stories = Object.values(w.retired).filter(r => r.season === w.completed)
++    .sort((a,b) => (a.overall + Number(a.clubId===userClubId)*100) - (b.overall + Number(b.clubId===userClubId)*100));
++  // The permanent searchable wire contains every announcement. Keep space for
++  // promotion, continental and transfer reports in the limited front page feed.
++  if(stories.length>20)state=addArticleToState(state,{
++    storyKey:'retirement-round:'+w.completed,headline:stories.length+' players retire after '+w.completed,
++    summary:'The full list is in the retirement archive.',body:'Search the archive by season, name or final club.',
++    category:'Player News',competitionId:'international',competitionName:'World Football',seasonLabel:state.seasonLabel,
++    weekNumber:1,dayIndex:0,dateLabel:formatNewsDateLabel(1,0,state.seasonLabel),prominence:'standard'
++  }).state;
++  for (const r of stories.slice(-20)) {
++    const league = findOfflineClubById(r.clubId)?.leagueId ?? 'premier-league';
++    state = addArticleToState(state, {
++      storyKey: 'retirement:'+r.id, headline: r.name+' retires at '+r.age,
++      summary: r.club+' confirm the retirement of '+r.name+'.',
++      body: r.name+' finished the '+r.season+' season at '+r.club+'. See the retirement archive for career statistics and honours.',
++      category:'Player News', competitionId:league, competitionName:getOfflineLeagueById(league).name,
++      seasonLabel:state.seasonLabel,weekNumber:1,dayIndex:0,dateLabel:formatNewsDateLabel(1,0,state.seasonLabel),
++      prominence:r.overall>=84?'major':'standard',clubIds:[r.clubId],playerIds:[r.id],
++    }).state;
++  }
++  return state;
++}
+END UNIFIED DIFF

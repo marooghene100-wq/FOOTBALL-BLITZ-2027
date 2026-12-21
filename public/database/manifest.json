@@ -1,0 +1,9 @@
+{
+  "version": "2026.11.21-1",
+  "schemaVersion": 1,
+  "publishedAt": "2026-11-21T00:00:00.000Z",
+  "changelog": "Bundled 2026/27 global squad database (12 leagues, 230 clubs, 3,727 players, EA FC 27 calibrated).",
+  "leagueCount": 12,
+  "clubCount": 230,
+  "playerCount": 3727
+}
